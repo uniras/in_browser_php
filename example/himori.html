@@ -1,0 +1,794 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>灯守り</title>
+<style>
+:root { color-scheme: dark; --bg: #0e1618; --panel: #172326; --ink: #ece6d6; --sub: #9db0ac; --line: #2c3f42; --fire: #ffb054; --on: #2a1602 }
+* { box-sizing: border-box }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.6 system-ui, "Hiragino Sans", "Yu Gothic UI", sans-serif }
+main { max-width: 1080px; margin: auto; padding: 12px; display: grid; grid-template-columns: 3fr 2fr; gap: 20px 32px }
+js-island { grid-column: 1 / -1; display: block; height: min(76svh, 640px); min-height: 380px; border-radius: 10px; overflow: hidden; background: #101c1b }
+h2 { font-size: 1.05rem; margin: 0 0 8px }
+p { margin: 0 }
+button { font: inherit; color: inherit; cursor: pointer; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); padding: 10px 16px; min-height: 44px }
+button:hover:not(:disabled) { border-color: var(--fire) }
+button:disabled { cursor: default; opacity: .5 }
+button.main { background: var(--fire); color: var(--on); border-color: var(--fire); font-weight: 700 }
+:focus-visible { outline: 2px solid var(--fire); outline-offset: 2px }
+small { color: var(--sub) }
+.wallet { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 20px }
+.wallet b { font-size: 1.5rem; color: var(--fire); font-variant-numeric: tabular-nums }
+#stages { display: grid; gap: 8px }
+#stages button { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; width: 100%; text-align: left }
+#stages [aria-pressed=true] { border-color: var(--fire); background: #2a2a1f }
+#board ol { margin: 0; padding-left: 1.6em }
+#board li b { font-variant-numeric: tabular-nums; margin-right: 8px }
+dialog { border: 1px solid var(--line); border-radius: 12px; padding: 20px; width: min(520px, 94vw); background: var(--bg); color: var(--ink) }
+dialog::backdrop { background: rgb(0 0 0 / .6) }
+#shop { display: grid; gap: 8px; margin: 12px 0 16px }
+#shop button { display: grid; grid-template-columns: 1fr auto; gap: 0 12px; width: 100%; text-align: left }
+#shop button span:last-child { grid-row: 1 / 3; grid-column: 2; align-self: center; font-weight: 700; font-variant-numeric: tabular-nums }
+[hidden] { display: none }
+@media (max-width: 700px) { main { grid-template-columns: 1fr } }
+</style>
+<script defer crossorigin src="https://cdn.jsdelivr.net/npm/phaser@4/dist/phaser.min.js"></script>
+<script crossorigin src="https://uniras.github.io/in_browser_php/js-island.js"></script>
+
+<!-- インゲーム。PHPのこともページのことも知らず、host だけを通してやり取りする -->
+<script>
+island("#game", (root, host) => {
+  if (!window.Phaser) { root.textContent = "Phaserを読み込めませんでした。通信を確認して、ページを開き直してください。"; return; }
+
+  // ---- 外から来るかもしれない値。来なければこの初期値で遊べる ----------------
+  const out = {stage: 1, title: "里の森", hp: 100, atk: 1, speed: 1, magnet: 1, haste: 1};
+  let sparks = null, game = null;
+  const changed = () => game?.events.emit("outside");
+  for (const k of Object.keys(out)) host.use(k, out[k], v => { out[k] = v; changed(); });
+  host.use("#sparks", null, v => { sparks = v; changed(); });
+
+  const LIMIT = 120;                                      // この秒数しのぐと主が出る
+  const STAGES = {
+    1: {ground: 0x5f8a62, power: 1,    foes: [["moth", 0], ["rat", 25], ["turtle", 60]],              boss: {tex: "bossMoth", name: "夜蛾の主", hp: 900,  shots: 12}},
+    2: {ground: 0x4f7f8c, power: 1.45, foes: [["rat", 0], ["wisp", 15], ["turtle", 40], ["moth", 70]], boss: {tex: "bossWisp", name: "沼の主",   hp: 1700, shots: 16}},
+    3: {ground: 0x8a6a78, power: 2,    foes: [["moth", 0], ["wisp", 0], ["rat", 20], ["turtle", 30]],  boss: {tex: "bossFox",  name: "社の主",   hp: 2900, shots: 20}},
+  };
+  const FOES = {                                          // hp:体力 v:速さ hit:触れたときの痛み r:半径 xp:落とす火の粉
+    moth:   {hp: 13, v: 56,  hit: 8,  r: 10, xp: 1},
+    rat:    {hp: 8,  v: 98,  hit: 6,  r: 9,  xp: 1},
+    turtle: {hp: 62, v: 34,  hit: 16, r: 15, xp: 4},
+    wisp:   {hp: 22, v: 50,  hit: 8,  r: 10, xp: 2},
+  };
+  const SKILLS = {
+    bolt:   {name: "火の玉",   icon: "fire",    text: n => n === 0 ? "近くの敵へ飛ぶ" : "数が増え、貫通しやすくなる"},
+    orbit:  {name: "回り灯籠", icon: "lantern", text: n => n === 0 ? "灯籠がまわりを回る" : "灯籠が1つ増える"},
+    ring:   {name: "火の輪",   icon: "ringIcon", text: n => n === 0 ? "まわりを焼いて押し返す" : "広く強くなる"},
+    burst:  {name: "花火",     icon: "burstIcon", text: n => n === 0 ? "敵の足元で爆ぜる" : "1発増えて強くなる"},
+    quick:  {name: "早打ち",   icon: "fan",     text: () => "すべての技の間隔が短くなる"},
+    swift:  {name: "早足",     icon: "sandal",  text: () => "歩くのが速くなる"},
+    reach:  {name: "手招き",   icon: "gem",     text: () => "火の粉を遠くから集める"},
+    oil:    {name: "油さし",   icon: "oil",     text: () => "体力を50回復し、上限も20増える"},
+  };
+  const TOP = 5;                                          // 技の最大レベル
+  const FONT = 'system-ui, "Hiragino Sans", "Yu Gothic UI", sans-serif';
+  const TEX = 3;                                          // 絵は3倍の大きさで描いて縮めて使う
+  const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const TAU = Math.PI * 2, rnd = Phaser.Math.FloatBetween, clamp = Phaser.Math.Clamp;
+  const clock = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+
+  // ---- 画面の大きさ。高精細な画面でも文字がぼけないよう、実際の画素数で描く ----
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const size = () => [Math.max(200, root.clientWidth) * dpr, Math.max(200, root.clientHeight) * dpr].map(Math.round);
+  const unit = s => dpr * clamp(Math.min(s.scale.width / dpr / 380, s.scale.height / dpr / 430), .72, 1.25);
+
+  // ---- 音。素材は使わず、その場で鳴らす ---------------------------------------
+  let audio = null, muted = false, lastSound = {};
+  function sound(name) {
+    const [from, to, time, type, vol, gap] = {
+      hit: [320, 160, .05, "triangle", .05, 60], gem: [900, 1300, .06, "sine", .04, 45], hurt: [180, 60, .22, "sawtooth", .12, 200],
+      level: [520, 1040, .3, "triangle", .12, 0], boss: [90, 50, .9, "sawtooth", .14, 0], clear: [440, 1320, .7, "triangle", .14, 0],
+      over: [300, 70, .8, "triangle", .14, 0], tap: [600, 700, .05, "sine", .08, 0], burst: [150, 50, .18, "square", .04, 90],
+    }[name];
+    const now = performance.now();
+    if (muted || !audio || now - (lastSound[name] ?? -1e9) < gap) return;
+    lastSound[name] = now;
+    const o = audio.createOscillator(), g = audio.createGain(), t = audio.currentTime;
+    o.type = type; o.frequency.setValueAtTime(from, t); o.frequency.exponentialRampToValueAtTime(to, t + time);
+    g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(.0001, t + time);
+    o.connect(g).connect(audio.destination); o.start(t); o.stop(t + time);
+  }
+
+  // ---- 止める理由の管理。ひとつでも残っていれば戦いは止まる ----------------------
+  const holds = new Set;
+  function hold(why, on) {
+    on ? holds.add(why) : holds.delete(why);
+    if (!game) return;
+    if (holds.size && game.scene.isActive("Field")) game.scene.pause("Field");
+    else if (!holds.size && game.scene.isPaused("Field")) game.scene.resume("Field");
+  }
+  host.use("modal", false, v => hold("modal", v));       // 前にダイアログが開いている間は時間を止める
+
+  // ---- 絵 ---------------------------------------------------------------------
+  class Boot extends Phaser.Scene {
+    constructor() { super("Boot"); }
+    create() {
+      const tex = (name, w, h, draw) => {
+        const t = this.textures.createCanvas(name, w * TEX, h * TEX), c = t.getContext();
+        c.scale(TEX, TEX); c.lineCap = c.lineJoin = "round"; draw(c); t.refresh();
+      };
+      const dot = (c, x, y, r, color) => { c.fillStyle = color; c.beginPath(); c.arc(x, y, r, 0, TAU); c.fill(); };
+      const oval = (c, x, y, a, b, color, turn = 0) => { c.fillStyle = color; c.beginPath(); c.ellipse(x, y, a, b, turn, 0, TAU); c.fill(); };
+      const poly = (c, color, ...p) => { c.fillStyle = color; c.beginPath(); p.forEach(([x, y], i) => i ? c.lineTo(x, y) : c.moveTo(x, y)); c.closePath(); c.fill(); };
+      const line = (c, color, w, ...p) => { c.strokeStyle = color; c.lineWidth = w; c.beginPath(); p.forEach(([x, y], i) => i ? c.lineTo(x, y) : c.moveTo(x, y)); c.stroke(); };
+      const radial = (c, x, y, r, ...stops) => { const g = c.createRadialGradient(x, y, 0, x, y, r); stops.forEach(([at, col]) => g.addColorStop(at, col)); return g; };
+      const flame = (c, x, y, h, color) => { c.fillStyle = color; c.beginPath(); c.moveTo(x, y - h * .62); c.bezierCurveTo(x + h * .5, y - h * .1, x + h * .42, y + h * .4, x, y + h * .4); c.bezierCurveTo(x - h * .42, y + h * .4, x - h * .5, y - h * .1, x, y - h * .62); c.fill(); };
+      const lantern = (c, x, y, s) => {
+        c.save(); c.translate(x, y); c.scale(s, s);
+        oval(c, 0, 0, 6, 7.5, "#ffb648"); oval(c, 0, 0, 3.4, 5, "#fff0b8");
+        line(c, "#b5561a", .8, [-5.6, -2.5], [5.6, -2.5]); line(c, "#b5561a", .8, [-5.6, 2.5], [5.6, 2.5]);
+        c.fillStyle = "#3a2418"; c.fillRect(-3.5, -9, 7, 2.2); c.fillRect(-3.5, 6.8, 7, 2.2); c.restore();
+      };
+
+      tex("glow", 128, 128, c => { c.fillStyle = radial(c, 64, 64, 64, [0, "rgba(255,255,255,1)"], [.35, "rgba(255,255,255,.45)"], [1, "rgba(255,255,255,0)"]); c.fillRect(0, 0, 128, 128); });
+      tex("dark", 160, 160, c => { c.fillStyle = radial(c, 80, 80, 112, [0, "rgba(5,10,16,0)"], [.42, "rgba(5,10,16,.12)"], [.75, "rgba(5,10,16,.62)"], [1, "rgba(5,10,16,.86)"]); c.fillRect(0, 0, 160, 160); });
+      tex("shade", 32, 14, c => oval(c, 16, 7, 15, 6, "rgba(0,0,0,.35)"));
+      tex("ground", 200, 200, c => {
+        c.fillStyle = "#6d6d6d"; c.fillRect(0, 0, 200, 200);
+        const wrap = f => { for (const dx of [-200, 0, 200]) for (const dy of [-200, 0, 200]) { c.save(); c.translate(dx, dy); f(); c.restore(); } };
+        for (let i = 0; i < 16; i++) { const x = rnd(0, 200), y = rnd(0, 200), a = rnd(14, 38), t = rnd(0, 3), col = i % 2 ? "rgba(255,255,255,.035)" : "rgba(0,0,0,.05)"; wrap(() => oval(c, x, y, a, a * .6, col, t)); }
+        for (let i = 0; i < 70; i++) { const x = rnd(0, 200), y = rnd(0, 200), h = rnd(3, 6), col = i % 3 ? "rgba(0,0,0,.2)" : "rgba(255,255,255,.14)"; wrap(() => { line(c, col, 1, [x, y], [x - 1.5, y - h]); line(c, col, 1, [x + 2, y], [x + 3.2, y - h * .8]); }); }
+      });
+      tex("tree", 60, 78, c => { c.fillStyle = "#2b211c"; c.fillRect(26, 50, 8, 26); poly(c, "#16302b", [30, 14], [56, 62], [4, 62]); poly(c, "#1d3d35", [30, 6], [50, 42], [10, 42]); poly(c, "#27503f", [30, 0], [42, 22], [18, 22]); });
+      tex("stone", 30, 22, c => { oval(c, 15, 14, 14, 8, "#39464a"); oval(c, 13, 11, 10, 6, "#536267"); oval(c, 9, 9, 4, 2, "#6b7c80"); });
+      tex("grass", 26, 18, c => { for (let i = 0; i < 6; i++) line(c, i % 2 ? "#3f6b4c" : "#2f5340", 2, [6 + i * 3, 17], [2 + i * 4.4, 4 + (i % 3) * 3]); });
+      tex("jizo", 26, 40, c => { oval(c, 13, 37, 11, 3, "#2a3436"); c.fillStyle = "#6d7b7d"; c.beginPath(); c.roundRect(5, 16, 16, 21, 6); c.fill(); dot(c, 13, 11, 8, "#83928f"); poly(c, "#b3423a", [6, 18], [20, 18], [17, 27], [9, 27]); line(c, "#3a4748", 1, [9, 11], [11, 11]); line(c, "#3a4748", 1, [15, 11], [17, 11]); });
+
+      tex("hero", 40, 44, c => {
+        poly(c, "#2f4a6d", [12, 21], [26, 21], [31, 40], [7, 40]); poly(c, "#3f608b", [16, 21], [22, 21], [24, 40], [14, 40]);
+        line(c, "#e8d9b0", 2, [10, 30], [28, 30]); oval(c, 14, 41, 3.4, 2, "#2a1d16"); oval(c, 24, 41, 3.4, 2, "#2a1d16");
+        dot(c, 19, 16, 7, "#f2d3ae"); dot(c, 16.5, 17, 1, "#2a1d16"); dot(c, 21.5, 17, 1, "#2a1d16");
+        poly(c, "#c99a4b", [19, 2], [33, 14], [5, 14]); poly(c, "#e2b965", [19, 2], [25, 14], [11, 14]); line(c, "#94692c", 1.4, [5, 14], [33, 14]);
+        line(c, "#6b4a2b", 1.8, [27, 27], [35, 22]); lantern(c, 35, 31, .72);
+      });
+      tex("moth", 34, 24, c => { oval(c, 9, 10, 9, 7, "#b9aec9", .4); oval(c, 25, 10, 9, 7, "#b9aec9", -.4); oval(c, 11, 18, 5, 4, "#8f83a6"); oval(c, 23, 18, 5, 4, "#8f83a6"); dot(c, 9, 10, 2.6, "#4b3f63"); dot(c, 25, 10, 2.6, "#4b3f63"); oval(c, 17, 13, 3, 8, "#3d3350"); dot(c, 15.6, 7, 1, "#ffd27a"); dot(c, 18.4, 7, 1, "#ffd27a"); });
+      tex("rat", 34, 22, c => { line(c, "#5b3f52", 2, [4, 15], [0, 8]); oval(c, 16, 13, 13, 7, "#3a2c3d"); oval(c, 26, 12, 6, 5, "#4a394d"); dot(c, 23, 6, 3, "#5b3f52"); dot(c, 28, 11, 1.5, "#ff6a5e"); dot(c, 32, 13, 1.2, "#d99aa5"); });
+      tex("turtle", 44, 34, c => { oval(c, 38, 22, 6, 4.5, "#6f7f5a"); dot(c, 40, 20.5, 1.2, "#1b1b1b"); oval(c, 10, 30, 5, 3, "#5d6b4b"); oval(c, 30, 30, 5, 3, "#5d6b4b"); c.fillStyle = "#4d5a5e"; c.beginPath(); c.arc(20, 26, 18, Math.PI, 0); c.closePath(); c.fill(); c.fillStyle = "#66767a"; c.beginPath(); c.arc(18, 25, 12, Math.PI, 0); c.closePath(); c.fill(); oval(c, 14, 13, 7, 3, "#6f9a5c", -.4); line(c, "#39464a", 1.4, [20, 10], [20, 25]); });
+      tex("wisp", 28, 36, c => { flame(c, 14, 21, 30, "#3f7fd0"); flame(c, 14, 24, 21, "#8fd0ff"); dot(c, 10.5, 25, 1.8, "#123055"); dot(c, 17.5, 25, 1.8, "#123055"); });
+      tex("bossMoth", 130, 92, c => {
+        for (const m of [1, -1]) { c.save(); c.translate(65, 0); c.scale(m, 1); oval(c, 32, 34, 34, 25, "#6d3f63", -.35); oval(c, 32, 34, 27, 19, "#93577f", -.35); oval(c, 22, 68, 19, 14, "#5a3355", .3); dot(c, 36, 32, 10, "#f0c98a"); dot(c, 36, 32, 6, "#31182f"); dot(c, 38, 30, 2, "#fff"); line(c, "#d9b7a0", 2, [4, 16], [16, 2]); c.restore(); }
+        oval(c, 65, 48, 9, 30, "#2f1b30"); oval(c, 65, 48, 5, 26, "#4a2c4a"); dot(c, 61, 23, 2.6, "#ff5d4d"); dot(c, 69, 23, 2.6, "#ff5d4d");
+      });
+      tex("bossWisp", 96, 116, c => { flame(c, 48, 66, 104, "#1f4f9c"); flame(c, 48, 74, 80, "#3f93dc"); flame(c, 48, 82, 54, "#b5ecff"); poly(c, "#0d2447", [28, 66], [43, 73], [30, 78]); poly(c, "#0d2447", [68, 66], [53, 73], [66, 78]); c.fillStyle = "#0d2447"; c.beginPath(); c.arc(48, 88, 9, 0, Math.PI); c.fill(); });
+      tex("bossFox", 100, 104, c => {
+        poly(c, "#e9e2d3", [14, 4], [40, 30], [12, 48]); poly(c, "#e9e2d3", [86, 4], [60, 30], [88, 48]); poly(c, "#c4412f", [19, 14], [33, 30], [18, 38]); poly(c, "#c4412f", [81, 14], [67, 30], [82, 38]);
+        c.fillStyle = "#f6f1e4"; c.beginPath(); c.moveTo(10, 42); c.quadraticCurveTo(50, 8, 90, 42); c.quadraticCurveTo(86, 80, 50, 102); c.quadraticCurveTo(14, 80, 10, 42); c.fill();
+        line(c, "#2a1b1b", 4, [22, 50], [32, 46], [40, 54]); line(c, "#2a1b1b", 4, [78, 50], [68, 46], [60, 54]); line(c, "#c4412f", 3, [20, 62], [36, 66]); line(c, "#c4412f", 3, [80, 62], [64, 66]); oval(c, 50, 86, 6, 4, "#2a1b1b"); oval(c, 50, 30, 4, 9, "#c4412f");
+      });
+      tex("fire", 22, 22, c => { c.fillStyle = radial(c, 11, 11, 11, [0, "#fff6d0"], [.35, "#ffc55c"], [.7, "rgba(255,110,40,.75)"], [1, "rgba(255,80,20,0)"]); c.fillRect(0, 0, 22, 22); });
+      tex("ice", 18, 18, c => { c.fillStyle = radial(c, 9, 9, 9, [0, "#ffffff"], [.45, "#a6dcff"], [.75, "#4a90ff"], [1, "rgba(60,120,255,0)"]); c.fillRect(0, 0, 18, 18); });
+      tex("lantern", 20, 22, c => lantern(c, 10, 11, 1.15));
+      tex("gem", 14, 16, c => { flame(c, 7, 9.5, 14, "#ff8a3c"); flame(c, 7, 11, 8, "#ffe59a"); });
+      tex("oil", 20, 24, c => { c.fillStyle = "#d8553c"; c.beginPath(); c.roundRect(3, 8, 14, 15, 4); c.fill(); c.fillStyle = "#f3e2bd"; c.fillRect(6, 12, 8, 7); c.fillStyle = "#7c2f22"; c.fillRect(7, 3, 6, 6); });
+      tex("ring", 200, 200, c => { c.strokeStyle = "rgba(255,150,60,.35)"; c.lineWidth = 18; c.beginPath(); c.arc(100, 100, 88, 0, TAU); c.stroke(); c.strokeStyle = "#ffd98a"; c.lineWidth = 5; c.beginPath(); c.arc(100, 100, 92, 0, TAU); c.stroke(); });
+      tex("ringIcon", 24, 24, c => { c.strokeStyle = "#ff9a3c"; c.lineWidth = 5; c.beginPath(); c.arc(12, 12, 8, 0, TAU); c.stroke(); c.strokeStyle = "#ffe59a"; c.lineWidth = 1.6; c.beginPath(); c.arc(12, 12, 8, 0, TAU); c.stroke(); });
+      tex("burstIcon", 24, 24, c => { for (let i = 0; i < 8; i++) { const a = i * TAU / 8; line(c, i % 2 ? "#ffe59a" : "#ff7d4a", 2.4, [12 + Math.cos(a) * 4, 12 + Math.sin(a) * 4], [12 + Math.cos(a) * 10, 12 + Math.sin(a) * 10]); } });
+      tex("fan", 24, 24, c => { c.fillStyle = "#e8d9b0"; c.beginPath(); c.moveTo(12, 21); c.arc(12, 21, 18, Math.PI * 1.2, Math.PI * 1.8); c.closePath(); c.fill(); for (let i = 0; i < 5; i++) { const a = Math.PI * (1.25 + i * .125); line(c, "#c4412f", 1.2, [12, 21], [12 + Math.cos(a) * 17, 21 + Math.sin(a) * 17]); } });
+      tex("sandal", 24, 24, c => { oval(c, 12, 12, 7, 11, "#c99a4b"); line(c, "#c4412f", 2, [6, 13], [12, 6], [18, 13]); });
+      this.scene.start("Title");
+    }
+  }
+
+  // ---- 部品: 文字とボタン。矢印キー＋Enterでも選べる -------------------------------
+  class Panel extends Phaser.Scene {
+    create(data) {
+      this.info = data;
+      const again = () => { this.children.removeAll(true); this.buttons = []; this.at = 0; this.layout(); this.mark(); };
+      this.scale.on("resize", again); game.events.on("outside", again);
+      this.events.once("shutdown", () => { this.scale.off("resize", again); game.events.off("outside", again); });
+      this.input.keyboard.on("keydown", e => {
+        const step = {ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1}[e.key];
+        if (step && this.buttons.length) { e.preventDefault(); this.at = (this.at + step + this.buttons.length) % this.buttons.length; this.mark(); }
+        else if ((e.key === "Enter" || e.key === " ") && !e.repeat) { e.preventDefault(); this.buttons[this.at]?.tap(); }
+        else if (/^[1-9]$/.test(e.key)) this.pick?.(Number(e.key) - 1);
+      });
+      again();
+    }
+    mark() { this.buttons.forEach((b, i) => b.paint(i === this.at)); }
+    veil(alpha) { this.add.rectangle(0, 0, this.scale.width, this.scale.height, 0x060c10, alpha).setOrigin(0).setInteractive(); }
+    label(x, y, s, px, color = "#ece6d6", weight = 600) {
+      return this.add.text(x, y, s, {fontFamily: FONT, fontSize: Math.round(px * unit(this)) + "px", fontStyle: String(weight), color, align: "center"}).setOrigin(.5);
+    }
+    button(x, y, w, h, s, tap, main = false) {
+      const u = unit(this), g = this.add.graphics(), t = s && this.label(x, y, s, 17, main ? "#2a1602" : "#ece6d6", 700);
+      const b = {tap: () => { sound("tap"); tap(); }, paint: on => {
+        g.clear().fillStyle(main ? 0xffb054 : 0x1b2a2d, main ? 1 : .94).fillRoundedRect(x - w / 2, y - h / 2, w, h, 9 * u);
+        g.lineStyle((on ? 3 : 1) * u, on ? 0xfff0c8 : 0x3d5457).strokeRoundedRect(x - w / 2, y - h / 2, w, h, 9 * u);
+      }};
+      const i = this.buttons.push(b) - 1;
+      this.add.zone(x, y, w, h).setInteractive({useHandCursor: true}).on("pointerover", () => { this.at = i; this.mark(); }).on("pointerup", b.tap);
+      return t;
+    }
+  }
+
+  function begin(scene) {
+    audio ??= new (window.AudioContext || window.webkitAudioContext)(); audio.resume();
+    holds.clear();
+    for (const s of ["Title", "Result", "Pause", "Choice", "Hud"]) if (s !== scene.scene.key) game.scene.stop(s);
+    game.scene.stop("Field");
+    scene.scene.start("Field");
+  }
+
+  class Title extends Panel {
+    constructor() { super("Title"); }
+    layout() {
+      const {width: w, height: h} = this.scale, u = unit(this), x = w / 2, st = STAGES[out.stage] ?? STAGES[1];
+      this.add.tileSprite(0, 0, w, h, "ground").setOrigin(0).setTileScale(dpr / TEX * 1.4).setTint(st.ground);
+      for (let i = 0; i < 9; i++) this.add.image(w * (i + .5) / 9, h * (i % 2 ? 1.02 : .97), "tree").setOrigin(.5, 1).setScale(u * 2.2 / TEX).setAlpha(.9);
+      this.add.image(x, h / 2, "dark").setDisplaySize(w, h);
+      const y = h * .3;
+      const glow = this.add.image(x, y + 6 * u, "glow").setTint(0xff9a3c).setBlendMode("ADD").setScale(u * 2.4 / TEX).setAlpha(.5);
+      if (!calm) this.tweens.add({targets: glow, alpha: .32, scale: glow.scale * .93, duration: 900, yoyo: true, repeat: -1, ease: "Sine.inOut"});
+      this.add.image(x, y - 4 * u, "hero").setScale(u * 2 / TEX);
+      this.label(x, h * .3 + 70 * u, "灯守り", 44, "#ffe3b0", 800);
+      this.label(x, h * .3 + 108 * u, `${out.title}　${clock(LIMIT)}しのいで「${st.boss.name}」を倒す`, 14, "#c9d6d0");
+      this.button(x, h * .3 + 154 * u, 200 * u, 50 * u, "はじめる", () => begin(this), true);
+      this.button(x, h * .3 + 210 * u, 200 * u, 44 * u, sparks === null ? "強化する" : `強化する（火種 ${sparks}）`, () => host.emit("shop:open"));
+      this.label(x, h - 18 * u, "動く: ドラッグ／矢印キー／WASD　攻撃は自動", 12, "#9db0ac");
+    }
+  }
+
+  // ---- 戦い --------------------------------------------------------------------
+  class Field extends Phaser.Scene {
+    constructor() { super("Field"); }
+    create() {
+      this.stage = STAGES[out.stage] ? out.stage : 1; this.def = STAGES[this.stage];     // 途中で外の値が変わっても、次の回から効く
+      this.max = this.hp = out.hp; this.atk = out.atk;
+      this.t = this.kills = this.xp = this.safe = this.wait = 0; this.level = 1; this.need = 5; this.over = false; this.boss = null;
+      this.lv = Object.fromEntries(Object.keys(SKILLS).map(k => [k, 0])); this.lv.bolt = 1;
+      this.cool = {bolt: .4, ring: 1, burst: 1}; this.spin = 0;
+
+      this.ground = this.add.tileSprite(0, 0, 200, 200, "ground").setTint(this.def.ground).setTileScale(1 / TEX).setDepth(-20);
+      this.light = this.add.image(0, 0, "glow").setTint(0xffa24a).setBlendMode("ADD").setAlpha(.34).setScale(4.4 / TEX).setDepth(-10);
+      const kinds = this.stage === 3 ? ["tree", "stone", "jizo", "jizo", "grass"] : ["tree", "tree", "stone", "grass", "grass"];
+      this.props = Array.from({length: 64}, (_, i) => this.add.image(rnd(-700, 700), rnd(-700, 700), kinds[i % kinds.length]).setOrigin(.5, 1).setScale(rnd(.85, 1.3) / TEX));
+      this.hero = this.physics.add.sprite(0, 0, "hero").setScale(1 / TEX); this.round(this.hero, 9, 20, 26);
+      this.shade = this.add.image(0, 0, "shade").setScale(.9 / TEX).setDepth(-5);
+      const pool = n => this.physics.add.group({maxSize: n});
+      this.foes = pool(150); this.fires = pool(90); this.ices = pool(120); this.gems = pool(220);
+      this.lamps = Array.from({length: TOP + 1}, () => this.add.image(0, 0, "lantern").setScale(1 / TEX).setVisible(false));
+      this.puff = this.add.particles(0, 0, "fire", {emitting: false, speed: {min: 30, max: 120}, scale: {start: .5 / TEX, end: 0}, lifespan: 380, blendMode: "ADD"}).setDepth(5000);
+
+      this.physics.add.collider(this.foes, this.foes);
+      this.physics.add.overlap(this.fires, this.foes, (f, e) => {
+        if (!f.active || !e.active || f.done.has(e)) return;
+        f.done.add(e); this.hurtFoe(e, f.power, f.body.velocity.x * .12, f.body.velocity.y * .12);
+        if (f.pierce-- <= 0) f.disableBody(true, true);
+      });
+      this.physics.add.overlap(this.hero, this.foes, (_, e) => e.active && this.hurt(e.def.hit * this.def.power));
+      this.physics.add.overlap(this.hero, this.ices, (_, b) => { if (b.active) { b.disableBody(true, true); this.hurt(11 * this.def.power); } });
+
+      this.keys = this.input.keyboard.addKeys("W,A,S,D,UP,DOWN,LEFT,RIGHT");
+      this.input.keyboard.on("keydown-ESC", () => this.halt()); this.input.keyboard.on("keydown-P", () => this.halt());
+      this.stick = null;
+      // 押し始めはPhaserに任せ（上に重なるボタンを避けるため）、動きはキャンバスから直接読む。
+      // <js-island> の中のキャンバスは document.elementFromPoint から見えず、Phaserだけだと指の動きを追えない
+      const canvas = game.canvas, off = new AbortController, on = (type, fn) => canvas.addEventListener(type, fn, {signal: off.signal, capture: true});
+      let id = null;
+      on("pointerdown", e => { id = e.pointerId; if (e.pointerType === "mouse") canvas.setPointerCapture(id); });
+      this.input.on("pointerdown", p => { this.stick ??= {id, x: p.x, y: p.y, nx: p.x, ny: p.y, touch: p.wasTouch}; });
+      on("pointermove", e => { const r = canvas.getBoundingClientRect(); if (this.stick?.id === e.pointerId) Object.assign(this.stick, {nx: (e.clientX - r.left) * dpr, ny: (e.clientY - r.top) * dpr}); });
+      for (const type of ["pointerup", "pointercancel"]) on(type, e => { if (this.stick?.id === e.pointerId) this.stick = null; });
+      const blur = () => { this.stick = null; this.input.keyboard.resetKeys(); };
+      on("blur", blur);
+      this.events.on("resume", blur);
+      const fit = () => {
+        const {width: w, height: h} = this.scale, z = Math.max(Math.sqrt(w * h) / 600, w / 1200, h / 1200);
+        this.cameras.main.setZoom(z); this.view = {w: w / z, h: h / z};
+        this.ground.setSize(this.view.w + 400, this.view.h + 400);
+      };
+      fit(); this.scale.on("resize", fit);
+      this.events.once("shutdown", () => { this.scale.off("resize", fit); off.abort(); });
+      this.cameras.main.startFollow(this.hero, false, .14, .14).setBackgroundColor(0x101c1b);
+      this.scene.launch("Hud");
+      if (holds.size) this.scene.pause();
+    }
+    round(s, r, cx, cy) { s.body.setCircle(r * TEX, (cx - r) * TEX, (cy - r) * TEX); }
+    halt() { if (!this.over) { hold("pause", true); this.scene.launch("Pause"); } }
+
+    update(_, ms) {
+      const dt = Math.min(ms, 50) / 1000, h = this.hero;
+      this.move(dt);
+      this.ground.setPosition(Math.round(h.x / 200) * 200, Math.round(h.y / 200) * 200);
+      this.light.setPosition(h.x + 10, h.y + 6); this.shade.setPosition(h.x, h.y + 20); h.setDepth(1000);
+      for (const p of this.props) {                       // 景色は使い回し、見えないところで反対側へ回す
+        p.x = h.x + Phaser.Math.Wrap(p.x - h.x, -700, 700); p.y = h.y + Phaser.Math.Wrap(p.y - h.y, -700, 700); p.setDepth(1000 + p.y - h.y - 18);
+      }
+      if (this.over) return;
+      this.t += dt; this.safe -= dt;
+      h.setAlpha(this.safe > 0 ? .55 : 1);
+      this.spawn(dt); this.think(dt); this.attack(dt); this.gather(dt);
+      for (const g of [this.fires, this.ices]) for (const b of g.getMatching("active", true)) if ((b.life -= dt) <= 0) b.disableBody(true, true);
+    }
+
+    move() {
+      const k = this.keys, s = this.stick, v = new Phaser.Math.Vector2(
+        (k.D.isDown || k.RIGHT.isDown) - (k.A.isDown || k.LEFT.isDown), (k.S.isDown || k.DOWN.isDown) - (k.W.isDown || k.UP.isDown));
+      if (s) {                       // 指: 触れた場所からの向き　マウス: カーソルへ向かう
+        const u = unit(this), c = s.touch ? s : {x: this.scale.width / 2, y: this.scale.height / 2};
+        v.set(s.nx - c.x, s.ny - c.y);
+        if (v.length() < 10 * u) v.set(0, 0);
+      }
+      v.normalize().scale(this.over ? 0 : 150 * out.speed * (1 + this.lv.swift * .08));
+      this.hero.setVelocity(v.x, v.y);
+      if (v.x) this.hero.setFlipX(v.x < 0);
+      this.hero.setAngle(v.length() ? Math.sin(this.t * 14) * 5 : 0);
+    }
+
+    // 敵を出す
+    spawn(dt) {
+      if (!this.boss && this.t >= LIMIT) return this.callBoss();
+      this.wait -= dt;
+      if (this.wait > 0) return;
+      this.wait = 1 / (this.boss ? 1.1 : 1 + 4.6 * (this.t / LIMIT) ** 1.2);
+      const kinds = this.def.foes.filter(([, from]) => this.t >= from);
+      this.addFoe(kinds[Phaser.Math.Between(0, kinds.length - 1)][0]);
+    }
+    addFoe(kind, x, y) {
+      if (x === undefined) { const a = rnd(0, TAU), r = Math.hypot(this.view.w, this.view.h) / 2 + 30; x = this.hero.x + Math.cos(a) * r; y = this.hero.y + Math.sin(a) * r; }
+      const e = this.foes.get(x, y, kind);
+      if (!e) return;
+      const d = FOES[kind];
+      e.enableBody(true, x, y, true, true).setTexture(kind).setScale(1 / TEX).clearTint().setAlpha(1);
+      this.round(e, d.r, e.width / TEX / 2, e.height / TEX / 2);
+      Object.assign(e, {def: d, kind, hp: d.hp * this.def.power * (1 + this.t / 75), age: rnd(0, 9), push: new Phaser.Math.Vector2, lampAt: 0, shot: rnd(1, 2.5), flash: 0, isBoss: false});
+      return e;
+    }
+    callBoss() {
+      const b = this.def.boss, e = this.addFoe("moth");
+      if (!e) { this.foes.getFirstAlive()?.disableBody(true, true); return; }
+      e.setTexture(b.tex); this.round(e, 34, e.width / TEX / 2, e.height / TEX / 2); e.body.setImmovable(true);
+      Object.assign(e, {isBoss: true, def: {hp: b.hp, v: 46, hit: 20, r: 34, xp: 0}, hp: b.hp, full: b.hp, shot: 2, turn: 0, dash: 0});
+      this.boss = e; sound("boss"); this.shake(400, .008);
+      this.events.emit("notice", `${b.name}が現れた`);
+    }
+
+    // 敵の動き
+    think(dt) {
+      const h = this.hero, far = Math.hypot(this.view.w, this.view.h) / 2 + 160;
+      for (const e of this.foes.getMatching("active", true)) {
+        e.age += dt;
+        const dx = h.x - e.x, dy = h.y - e.y, d = Math.hypot(dx, dy) || 1;
+        let v = e.def.v, a = Math.atan2(dy, dx);
+        if (e.isBoss) v = this.bossTurn(e, dt, d);
+        else {
+          if (d > far) { const s = rnd(-.5, .5) + a; e.setPosition(h.x + Math.cos(s) * (far - 100), h.y + Math.sin(s) * (far - 100)); continue; }   // 置き去りの敵は前へ回す
+          if (e.kind === "moth") a += Math.sin(e.age * 3) * .6;
+          if (e.kind === "wisp") {
+            if (d < 150) v = -30; else if (d < 200) v = 0;
+            if ((e.shot -= dt) <= 0 && d < 320) { e.shot = 2.6; this.ice(e.x, e.y, a, 120); }
+          }
+        }
+        if (e.dashTo && e.dash > 0) a = e.dashTo;
+        e.push.scale(Math.exp(-7 * dt));
+        e.setVelocity(Math.cos(a) * v + e.push.x, Math.sin(a) * v + e.push.y).setDepth(1000 + e.y - h.y);
+        e.setFlipX(dx < 0);
+        const s = 1 / TEX, flap = Math.sin(e.age * (e.isBoss ? 5 : 11));
+        if (e.kind === "moth") e.setScale(s * (1 - .16 * (flap + 1)), s); else e.setScale(s, s * (1 + .05 * flap));
+        if (e.flash > 0 && (e.flash -= dt) <= 0) e.clearTint().setTintMode(Phaser.TintModes.MULTIPLY);
+      }
+    }
+    bossTurn(e, dt, d) {
+      if (e.dash > 0) { e.dash -= dt; return e.dash > .9 ? 0 : 330; }                       // ためてから突進
+      e.dashTo = null;
+      if ((e.shot -= dt) <= 0) {
+        const n = this.def.boss.shots, k = e.turn++ % 3;
+        e.shot = e.hp < e.full / 2 ? 1.7 : 2.4;
+        if (k === 0) for (let i = 0; i < n; i++) this.ice(e.x, e.y, i * TAU / n + e.turn, 105);
+        else if (k === 1) { e.dash = 1.6; e.dashTo = Math.atan2(this.hero.y - e.y, this.hero.x - e.x); this.tint(e, 0xff5533, .7); }
+        else for (let i = 0; i < 5; i++) this.ice(e.x, e.y, Math.atan2(this.hero.y - e.y, this.hero.x - e.x) + (i - 2) * .2, 165);
+      }
+      return d < 60 ? 0 : e.def.v;
+    }
+    ice(x, y, a, v) {
+      const b = this.ices.get(x, y, "ice");
+      if (!b) return;
+      b.enableBody(true, x, y, true, true).setScale(1 / TEX).setDepth(4000).setVelocity(Math.cos(a) * v, Math.sin(a) * v); this.round(b, 5, 9, 9); b.life = 5;
+    }
+
+    // 自分の技
+    attack(dt) {
+      const h = this.hero, lv = this.lv, haste = out.haste * (1 + lv.quick * .11), c = this.cool;
+      const near = this.foes.getMatching("active", true).map(e => [Math.hypot(e.x - h.x, e.y - h.y), e]).filter(([d]) => d < 330).sort((a, b) => a[0] - b[0]);
+      if ((c.bolt -= dt * haste) <= 0 && near.length) {
+        c.bolt = .72;
+        const n = [0, 1, 2, 3, 4, 5][lv.bolt];
+        for (let i = 0; i < n; i++) {
+          const e = near[i % near.length][1], a = Math.atan2(e.y - h.y, e.x - h.x) + (i >= near.length ? (i - near.length + 1) * .22 : 0), f = this.fires.get(h.x, h.y, "fire");
+          if (!f) break;
+          f.enableBody(true, h.x, h.y, true, true).setScale(1.1 / TEX).setBlendMode("ADD").setDepth(4500).setVelocity(Math.cos(a) * 300, Math.sin(a) * 300); this.round(f, 7, 11, 11);
+          Object.assign(f, {life: 1.2, power: 12 * this.atk, pierce: lv.bolt >= 5 ? 2 : lv.bolt >= 3 ? 1 : 0, done: new Set});
+        }
+      }
+      this.spin += dt * 2.7 * haste;
+      this.lamps.forEach((l, i) => {
+        const n = lv.orbit + 1, on = lv.orbit > 0 && i < n;
+        l.setVisible(on);
+        if (!on) return;
+        const a = this.spin + i * TAU / n; l.setPosition(h.x + Math.cos(a) * 66, h.y + Math.sin(a) * 66).setDepth(4400);
+        for (const [d, e] of near) if (d < 130 && this.t >= e.lampAt && Math.hypot(e.x - l.x, e.y - l.y) < e.def.r + 11) { e.lampAt = this.t + .4; this.hurtFoe(e, (9 + lv.orbit * 2) * this.atk, Math.cos(a) * 90, Math.sin(a) * 90); }
+      });
+      if (lv.ring && (c.ring -= dt * haste) <= 0) {
+        c.ring = 3.4 - lv.ring * .25;
+        const r = 78 + lv.ring * 16; this.wave(h.x, h.y, r, .32);
+        for (const [d, e] of near) if (d < r + e.def.r) this.hurtFoe(e, (13 + lv.ring * 6) * this.atk, (e.x - h.x) / d * 230, (e.y - h.y) / d * 230);
+      }
+      if (lv.burst && (c.burst -= dt * haste) <= 0 && near.length) {
+        c.burst = 2.6 - lv.burst * .2;
+        for (let i = 0; i <= lv.burst; i++) {
+          const {x, y} = near[Phaser.Math.Between(0, near.length - 1)][1];
+          this.time.delayedCall(i * 110, () => {
+            if (this.over) return;
+            this.wave(x, y, 48, .22); this.puff.explode(9, x, y); sound("burst");
+            for (const e of this.foes.getMatching("active", true)) if (Math.hypot(e.x - x, e.y - y) < 48 + e.def.r) this.hurtFoe(e, (18 + lv.burst * 6) * this.atk, 0, 0);
+          });
+        }
+      }
+    }
+    wave(x, y, r, time) {
+      const w = this.add.image(x, y, "ring").setBlendMode("ADD").setDepth(4300).setScale(.2 / TEX);
+      this.tweens.add({targets: w, scale: r / 92 / TEX, alpha: 0, duration: time * 1000, ease: "Quad.out", onComplete: () => w.destroy()});
+    }
+    tint(e, color, time) { e.setTint(color).setTintMode(Phaser.TintModes.FILL); e.flash = time; }
+    hurtFoe(e, n, px, py) {
+      if (!e.active || this.over) return;
+      e.hp -= n; sound("hit");
+      if (!e.isBoss) e.push.set(px, py);
+      if (e.hp > 0) return void (e.flash <= .06 && this.tint(e, 0xffffff, .06));
+      this.kills++; this.puff.explode(e.isBoss ? 50 : 6, e.x, e.y);
+      e.clearTint().setTintMode(Phaser.TintModes.MULTIPLY).disableBody(true, true);
+      if (e.isBoss) return this.finish(true);
+      if (Math.random() < (e.kind === "turtle" ? .09 : .008)) this.drop("oil", e.x, e.y, 0); else this.drop("gem", e.x, e.y, e.def.xp);
+    }
+
+    // 落とし物
+    drop(kind, x, y, xp) {
+      const g = this.gems.get(x, y, kind);
+      if (!g) { this.gain(xp); return; }                  // 地面がいっぱいなら、そのまま受け取る
+      g.enableBody(true, x, y, true, true).setTexture(kind).setScale((xp > 2 ? 1.5 : 1) / TEX).setDepth(100).setVelocity(0, 0); Object.assign(g, {xp, kind, pulled: false});
+    }
+    gather(dt) {
+      const h = this.hero, reach = 58 * out.magnet * (1 + this.lv.reach * .35);
+      for (const g of this.gems.getMatching("active", true)) {
+        const dx = h.x - g.x, dy = h.y - g.y, d = Math.hypot(dx, dy) || 1;
+        if (d < reach) g.pulled = true;
+        if (g.pulled) g.setVelocity(dx / d * 340, dy / d * 340);
+        if (d > 16) continue;
+        g.disableBody(true, true); sound("gem");
+        if (g.kind === "oil") this.hp = Math.min(this.max, this.hp + 30); else this.gain(g.xp);
+      }
+    }
+    gain(xp) {
+      this.xp += xp;
+      if (this.xp < this.need || this.over || holds.has("choice")) return;
+      this.xp -= this.need; this.level++; this.need = Math.round(5 + this.level * 3.6);
+      const open = Object.keys(SKILLS).filter(k => this.lv[k] < TOP);
+      if (!open.length) { this.hp = Math.min(this.max, this.hp + 20); return; }
+      sound("level"); hold("choice", true);
+      this.scene.launch("Choice", {options: Phaser.Utils.Array.Shuffle(open).slice(0, 3), field: this});
+    }
+    learn(k) {
+      this.lv[k]++;
+      if (k === "oil") { this.max += 20; this.hp = Math.min(this.max, this.hp + 50); }
+      hold("choice", false);
+      this.time.delayedCall(60, () => this.gain(0));      // 一度に2つ上がったとき
+    }
+    hurt(n) {
+      if (this.safe > 0 || this.over) return;
+      this.hp -= n; this.safe = .6; sound("hurt"); this.shake(140, .006);
+      if (this.hp <= 0) { this.hp = 0; this.finish(false); }
+    }
+    shake(ms, power) { if (!calm) this.cameras.main.shake(ms, power); }
+
+    // 終わり。結果を外へ知らせるだけで、記録や報酬のことは知らない
+    finish(clear) {
+      this.over = true; this.boss = null; sound(clear ? "clear" : "over");
+      for (const g of [this.foes, this.ices]) for (const e of g.getMatching("active", true)) { if (clear) this.puff.explode(3, e.x, e.y); e.setVelocity(0, 0); if (clear) e.disableBody(true, true); }
+      if (!clear) { this.hero.setTint(0x55606a); this.tweens.add({targets: this.light, alpha: 0, duration: 900}); }
+      const result = {stage: this.stage, clear: clear ? 1 : 0, kills: this.kills, seconds: Math.floor(this.t), level: this.level};
+      host.emit("run:over", result);
+      this.time.delayedCall(1300, () => { this.scene.stop("Hud"); this.scene.launch("Result", result); });
+    }
+  }
+
+  // ---- 戦いの上に重ねる表示 --------------------------------------------------------
+  class Hud extends Phaser.Scene {
+    constructor() { super("Hud"); }
+    create() {
+      const f = this.scene.get("Field"), build = () => {
+        this.children.removeAll(true);
+        const {width: w, height: h} = this.scale, u = unit(this), text = (x, y, px, ox) => this.add.text(x, y, "", {fontFamily: FONT, fontSize: Math.round(px * u) + "px", fontStyle: "700", color: "#ece6d6", stroke: "#0b1315", strokeThickness: 3 * u}).setOrigin(ox, 0);
+        this.add.image(w / 2, h / 2, "dark").setDisplaySize(w * 1.05, h * 1.05);
+        this.bars = this.add.graphics(); this.time1 = text(w / 2, 14 * u, 22, .5); this.left = text(12 * u, 34 * u, 13, 0); this.big = text(w / 2, h * .28, 26, .5).setAlpha(0); this.bossName = text(w / 2, 44 * u, 13, .5);
+        const icon = (x, s, tap) => { const t = this.add.text(x, 30 * u, s, {fontFamily: FONT, fontSize: Math.round(13 * u) + "px", fontStyle: "700", color: "#ece6d6", backgroundColor: "#1b2a2d", padding: {x: 10 * u, y: 8 * u}}).setOrigin(1, .5).setInteractive({useHandCursor: true}).on("pointerup", tap); return t; };
+        const stop = icon(w - 10 * u, "止める", () => f.halt());
+        const mute = icon(w - 18 * u - stop.width, muted ? "音 切" : "音 入", () => { muted = !muted; mute.setText(muted ? "音 切" : "音 入"); });
+      };
+      const notice = s => { this.big.setText(s).setAlpha(1); this.tweens.add({targets: this.big, alpha: 0, delay: 1700, duration: 500}); };
+      build(); this.scale.on("resize", build); f.events.on("notice", notice);
+      this.events.once("shutdown", () => { this.scale.off("resize", build); f.events.off("notice", notice); });
+      notice(`${clock(LIMIT)}しのげ`);
+    }
+    update() {
+      const f = this.scene.get("Field"), u = unit(this), w = this.scale.width, g = this.bars.clear();
+      const bar = (x, y, bw, bh, v, color) => { g.fillStyle(0x0b1315, .75).fillRoundedRect(x, y, bw, bh, bh / 2); if (v > .02) g.fillStyle(color).fillRoundedRect(x, y, Math.max(bh, bw * Math.min(1, v)), bh, bh / 2); };
+      g.fillStyle(0x0b1315, .8).fillRect(0, 0, w, 6 * u).fillStyle(0xffb054).fillRect(0, 0, w * Math.min(1, f.xp / f.need), 6 * u);
+      bar(12 * u, 16 * u, 130 * u, 13 * u, f.hp / f.max, f.hp / f.max < .3 ? 0xff5a4a : 0x7fc97a);
+      this.left.setText(`体力 ${Math.ceil(f.hp)}　Lv ${f.level}　撃退 ${f.kills}`);
+      this.time1.setText(f.boss ? "" : clock(Math.max(0, LIMIT - f.t)));
+      this.bossName.setText(f.boss ? f.def.boss.name : "").setY(74 * u);
+      if (f.boss) bar(w / 2 - 120 * u, 60 * u, 240 * u, 12 * u, f.boss.hp / f.boss.full, 0xd9574a);
+      const s = f.stick;
+      if (s?.touch) { g.lineStyle(2 * u, 0xffffff, .3).strokeCircle(s.x, s.y, 38 * u); const a = Math.atan2(s.ny - s.y, s.nx - s.x), d = Math.min(38 * u, Math.hypot(s.nx - s.x, s.ny - s.y)); g.fillStyle(0xffffff, .4).fillCircle(s.x + Math.cos(a) * d, s.y + Math.sin(a) * d, 15 * u); }
+    }
+  }
+
+  class Choice extends Panel {
+    constructor() { super("Choice"); }
+    create(data) { this.ready = this.time.now + 350; super.create(data); }     // 動かしていた指で、うっかり選ばないように
+    layout() {
+      const {width: w, height: h} = this.scale, u = unit(this), f = this.info.field, list = this.info.options, wide = w / u > 560;
+      this.veil(.72);
+      this.label(w / 2, wide ? h / 2 - 130 * u : h / 2 - 170 * u, "技をひとつ選ぶ", 22, "#ffe3b0", 800);
+      list.forEach((k, i) => {
+        const s = SKILLS[k], n = f.lv[k], cw = wide ? 172 * u : Math.min(330 * u, w - 24 * u), ch = wide ? 176 * u : 92 * u;
+        const x = wide ? w / 2 + (i - (list.length - 1) / 2) * (cw + 12 * u) : w / 2, y = wide ? h / 2 + 10 * u : h / 2 - 96 * u + i * (ch + 8 * u);
+        this.button(x, y, cw, ch, "", () => this.pick(i));
+        const mark = n ? `Lv ${n} → ${n + 1}` : "新しい技";
+        if (wide) {
+          this.add.image(x, y - 52 * u, s.icon).setScale(u * 1.7 / TEX);
+          this.label(x, y - 12 * u, s.name, 18, "#ffffff", 800); this.label(x, y + 12 * u, mark, 12, "#ffb054");
+          this.label(x, y + 48 * u, s.text(n), 13, "#c9d6d0", 400).setWordWrapWidth(cw - 20 * u, true);
+        } else {
+          const lx = x - cw / 2 + 72 * u;
+          this.add.image(x - cw / 2 + 38 * u, y, s.icon).setScale(u * 1.7 / TEX);
+          this.label(lx, y - 24 * u, s.name, 17, "#ffffff", 800).setOrigin(0, .5); this.label(lx, y, mark, 12, "#ffb054").setOrigin(0, .5);
+          this.label(lx, y + 24 * u, s.text(n), 13, "#c9d6d0", 400).setOrigin(0, .5);
+        }
+      });
+    }
+    pick(i) {
+      const k = this.info.options[i];
+      if (!k || this.time.now < this.ready || !this.scene.isActive()) return;
+      this.scene.stop(); this.info.field.learn(k);
+    }
+  }
+
+  class Pause extends Panel {
+    constructor() { super("Pause"); }
+    layout() {
+      const {width: w, height: h} = this.scale, u = unit(this);
+      this.veil(.72); this.label(w / 2, h / 2 - 80 * u, "ひと休み", 26, "#ffe3b0", 800);
+      this.button(w / 2, h / 2 - 20 * u, 200 * u, 50 * u, "続ける", () => { this.scene.stop(); hold("pause", false); }, true);
+      this.button(w / 2, h / 2 + 40 * u, 200 * u, 44 * u, "やめて戻る", () => { for (const s of ["Field", "Hud", "Choice"]) this.scene.stop(s); holds.clear(); this.scene.start("Title"); });
+    }
+  }
+
+  class Result extends Panel {
+    constructor() { super("Result"); }
+    layout() {
+      const {width: w, height: h} = this.scale, u = unit(this), r = this.info, y = h / 2;
+      this.veil(.76);
+      this.label(w / 2, y - 130 * u, r.clear ? "夜が明けた" : "灯が消えた", 32, r.clear ? "#ffe3b0" : "#a9c0cc", 800);
+      this.label(w / 2, y - 84 * u, `${clock(r.seconds)}　撃退 ${r.kills}　Lv ${r.level}`, 17);
+      if (sparks !== null) this.label(w / 2, y - 54 * u, `火種 ${sparks}`, 16, "#ffb054", 700);
+      this.button(w / 2, y, 200 * u, 50 * u, "もう一度", () => begin(this), true);
+      this.button(w / 2, y + 56 * u, 200 * u, 44 * u, "強化する", () => host.emit("shop:open"));
+      this.button(w / 2, y + 108 * u, 200 * u, 44 * u, "戻る", () => { this.scene.stop("Field"); this.scene.start("Title"); });
+    }
+  }
+
+  // ---- 起動 --------------------------------------------------------------------
+  const [w, h] = size();
+  game = new Phaser.Game({
+    type: Phaser.AUTO, parent: root, width: w, height: h, backgroundColor: "#101c1b", banner: false,
+    scale: {mode: Phaser.Scale.NONE, zoom: 1 / dpr},
+    audio: {noAudio: true},
+    input: {windowEvents: false, keyboard: {target: root}},     // キーは、ゲームを触っているときだけ受け取る
+    physics: {default: "arcade"},
+    scene: [Boot, Title, Field, Hud, Choice, Pause, Result],
+  });
+  root.phaser = game;                                     // 開発者ツールから触れるように
+  game.events.once("ready", () => {
+    const c = game.canvas;
+    c.tabIndex = 0; c.style.cssText += ";display:block;outline:none;touch-action:none"; c.setAttribute("aria-label", "灯守り。矢印キーで選び、Enterで決める");
+    c.addEventListener("pointerdown", () => c.focus({preventScroll: true}));
+    new ResizeObserver(() => { const [w, h] = size(); if (w !== game.scale.width || h !== game.scale.height) game.scale.resize(w, h); }).observe(root);
+  });
+});
+</script>
+</head>
+<body>
+<main>
+<js-island id="game" aria-label="灯守り"></js-island>
+
+<!-- アウトゲーム。通信は全部ここから。ゲームのことは run:over と shop:open しか知らない -->
+<div hidden hx-post="run.php" hx-trigger="run:over from:#game" hx-target="#board"
+  hx-vals="js:{stage: ctx.sourceEvent.detail.stage, clear: ctx.sourceEvent.detail.clear, kills: ctx.sourceEvent.detail.kills, seconds: ctx.sourceEvent.detail.seconds, level: ctx.sourceEvent.detail.level}"></div>
+
+<section>
+  <h2>行き先</h2>
+  <div id="stages"><p><small>読み込み中…</small></p></div>
+</section>
+<section>
+  <div class="wallet"><p>火種 <b id="sparks"></b></p><button id="openShop" class="main">強化する</button></div>
+  <h2>記録</h2>
+  <div id="board" hx-get="home.php" hx-trigger="load"><p><small>読み込み中…</small></p></div>
+</section>
+</main>
+
+<dialog id="shopDialog" aria-labelledby="shopTitle"
+  hx-on="shop:open from:body -> this.showModal(); click from:#openShop -> this.showModal()">
+  <h2 id="shopTitle">灯具屋</h2>
+  <p><small>強化は次に出かけるときから効きます</small></p>
+  <div id="shop"></div>
+  <form method="dialog"><button>閉じる</button></form>
+</dialog>
+
+<!-- ここからPHP -->
+<script type="text/x-php" data-file="home.php">
+<?php
+require 'lib.php';
+respond(board());
+</script>
+
+<script type="text/x-php" data-file="run.php">
+<?php
+// 結果を記録して火種を配る。届いた値は信用せず、ありえる範囲に収める
+require 'lib.php';
+if ($_SERVER['REQUEST_METHOD'] !== 'POST') { http_response_code(405); exit; }
+
+$in = fn(string $k, int $max): int => max(0, min($max, (int)($_POST[$k] ?? 0)));
+$stage = max(1, min(unlocked(), $in('stage', count(STAGES))));
+$seconds = $in('seconds', 600);
+$kills = min($in('kills', 3000), 20 + $seconds * 8);
+$clear = $in('clear', 1) && $seconds >= 120 ? 1 : 0;
+
+$score = ($kills * 10 + $seconds * 5 + $clear * 2000) * $stage;
+$gain = intdiv(($kills + $seconds) * (1 + $stage), 8) + $clear * 60 * $stage;
+db()->prepare('INSERT INTO runs (stage, clear, kills, seconds, level, score, played_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+    ->execute([$stage, $clear, $kills, $seconds, $in('level', 99), $score, date('Y-m-d H:i')]);
+set('sparks', get('sparks') + $gain);
+respond(board("火種を{$gain}手に入れた"));
+</script>
+
+<script type="text/x-php" data-file="buy.php">
+<?php
+require 'lib.php';
+$item = $_POST['item'] ?? '';
+if ($_SERVER['REQUEST_METHOD'] !== 'POST' || !isset(ITEMS[$item])) { http_response_code(400); exit; }
+$price = price($item);
+if ($price !== null && get('sparks') >= $price) {
+    set('sparks', get('sparks') - $price);
+    set($item, get($item) + 1);
+}
+respond();
+</script>
+
+<script type="text/x-php" data-file="stage.php">
+<?php
+require 'lib.php';
+if ($_SERVER['REQUEST_METHOD'] !== 'POST') { http_response_code(405); exit; }
+$n = (int)($_POST['stage'] ?? 0);
+if ($n >= 1 && $n <= unlocked()) set('stage', $n);
+respond();
+</script>
+
+<script type="text/x-php" data-file="lib.php">
+<?php
+// 持ち主はPHP。画面にもゲームにも、結果だけを渡す
+require 'db.php';
+
+const STAGES = [1 => '里の森', 2 => '霧の沼', 3 => '古い社'];
+const PRICES = [20, 50, 100, 180, 300];                 // 強化の値段（1段目から）
+const ITEMS = [                                         // 名前、1段ごとの増え方、元の値、見せ方
+    'hp'     => ['灯油', 20, 100, '最大体力 %d'],
+    'atk'    => ['火力', .12, 1, '攻撃 %d%%'],
+    'haste'  => ['火打ち石', .07, 1, '技の速さ %d%%'],
+    'speed'  => ['わらじ', .06, 1, '足の速さ %d%%'],
+    'magnet' => ['手招き袋', .25, 1, '集める広さ %d%%'],
+];
+
+function get(string $name, int $default = 0): int {
+    $st = db()->prepare('SELECT value FROM state WHERE name = ?');
+    $st->execute([$name]);
+    $v = $st->fetchColumn();
+    return $v === false ? $default : (int)$v;
+}
+function set(string $name, int $value): void {
+    db()->prepare('DELETE FROM state WHERE name = ?')->execute([$name]);
+    db()->prepare('INSERT INTO state (name, value) VALUES (?, ?)')->execute([$name, $value]);
+}
+function price(string $item): ?int { return PRICES[get($item)] ?? null; }
+function power(string $item, int $level): float { [, $step, $base] = ITEMS[$item]; return round($base + $step * $level, 2); }
+function show(string $item, int $level): string { $v = power($item, $level); return sprintf(ITEMS[$item][3], $item === 'hp' ? $v : round($v * 100)); }
+function unlocked(): int {                              // 主を倒したステージの次まで行ける
+    return min(count(STAGES), 1 + (int)db()->query('SELECT MAX(stage) FROM runs WHERE clear = 1')->fetchColumn());
+}
+
+function respond(string $body = ''): void {
+    $rest = outside();                                  // header() を使うので、本文を出すより先に作る
+    echo $body, $rest;
+}
+
+// 本文以外で変わるもの全部: ゲームへ渡す値、火種、行き先、店
+function outside(): string {
+    $stage = min(get('stage', 1), unlocked());
+    $props = ['target' => '#game', 'stage' => $stage, 'title' => STAGES[$stage]];
+    foreach (ITEMS as $k => $_) $props[$k] = power($k, get($k));
+    header('HX-Trigger: ' . json_encode(['island:props' => $props]));
+    ob_start(); ?>
+<b id="sparks" hx-swap-oob="true"><?= get('sparks') ?></b>
+<div id="stages" hx-swap-oob="innerMorph">
+<?php foreach (STAGES as $n => $name): $best = best($n) ?>
+<button id="stage<?= $n ?>" hx-post="stage.php" hx-vals='{"stage": <?= $n ?>}' hx-swap="none" aria-pressed="<?= $n === $stage ? 'true' : 'false' ?>" <?= $n > unlocked() ? 'disabled' : '' ?>>
+<b><?= $name ?></b><small><?= $n > unlocked() ? '「' . STAGES[$n - 1] . '」の主を倒すと行ける' : ($best ? "最高 {$best}点" : 'まだ行っていない') ?></small></button>
+<?php endforeach ?>
+</div>
+<div id="shop" hx-swap-oob="innerMorph">
+<?php foreach (ITEMS as $k => [$name]): $lv = get($k); $price = price($k) ?>
+<button id="buy-<?= $k ?>" hx-post="buy.php" hx-vals='{"item": "<?= $k ?>"}' hx-swap="none" <?= $price === null || get('sparks') < $price ? 'disabled' : '' ?>>
+<b><?= $name ?> <small><?= $lv ?>/<?= count(PRICES) ?></small></b>
+<small><?= show($k, $lv) ?><?= $price === null ? '' : ' → ' . show($k, $lv + 1) ?></small>
+<span><?= $price === null ? '最大' : "火種 {$price}" ?></span></button>
+<?php endforeach ?>
+</div>
+<?php return ob_get_clean();
+}
+function best(int $stage): int {
+    $st = db()->prepare('SELECT MAX(score) FROM runs WHERE stage = ?');
+    $st->execute([$stage]);
+    return (int)$st->fetchColumn();
+}
+function board(string $message = ''): string {
+    $rows = db()->query('SELECT * FROM runs ORDER BY score DESC, id LIMIT 5')->fetchAll(PDO::FETCH_ASSOC);
+    ob_start(); ?>
+<?php if ($message): ?><p role="status"><b><?= $message ?></b></p><?php endif ?>
+<?php if (!$rows): ?><p><small>まだ記録はありません</small></p><?php else: ?>
+<ol>
+<?php foreach ($rows as $r): ?>
+<li><b><?= $r['score'] ?>点</b><?= STAGES[$r['stage']] ?><?= $r['clear'] ? ' 踏破' : '' ?><br><small>撃退<?= $r['kills'] ?>　Lv<?= $r['level'] ?>　<?= $r['played_at'] ?></small></li>
+<?php endforeach ?>
+</ol>
+<?php endif;
+    return ob_get_clean();
+}
+</script>
+
+<script type="text/x-php" data-file="db.php">
+<?php
+function db(): PDO {
+    static $db;
+    if ($db) return $db;
+    $db = new PDO('sqlite:' . __DIR__ . '/data/himori.db');
+    $db->exec(<<<'SQL'
+        CREATE TABLE IF NOT EXISTS state (name VARCHAR(50) PRIMARY KEY, value INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS runs (
+            id INTEGER PRIMARY KEY,
+            stage INTEGER NOT NULL,
+            clear INTEGER NOT NULL,
+            kills INTEGER NOT NULL,
+            seconds INTEGER NOT NULL,
+            level INTEGER NOT NULL,
+            score INTEGER NOT NULL,
+            played_at VARCHAR(19) NOT NULL
+        );
+    SQL);
+    return $db;
+}
+</script>
+
+<script crossorigin src="https://uniras.github.io/in_browser_php/php-htmx.js" data-app="himori"></script>
+<script crossorigin src="https://unpkg.com/htmx.org@4"></script>
+</body>
+</html>
