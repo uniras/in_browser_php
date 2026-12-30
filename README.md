@@ -44,7 +44,28 @@ HTMLの中に書いたPHPを、ブラウザの中で動かします。サーバ�
 
 ## js-island.js（なくても動きます）
 
-ゲームの画面やグラフ、手書き欄のような「JSで細かく動く部分」を、ページのほかの部分から切り離して置くためのタグです。php-htmx.js とは独立していて、片方だけでも使えます。使い方は `js-island.js` の先頭と、見本の `example/game.html` にあります。
+ゲームの画面やグラフ、手書き欄のような「JSで細かく動く部分」を、ページのほかの部分から切り離して置くためのタグです。php-htmx.js とは独立していて、片方だけでも使えます。
+
+HTMLには置き場所だけを書きます。
+
+```html
+<js-island id="clock" data-size="24"></js-island>
+```
+
+処理は別の場所に書きます。`<head>` の `<script>` でも、別の `.js` ファイルでも構いません。
+
+```html
+<script crossorigin src="https://uniras.github.io/in_browser_php/js-island.js"></script>
+<script>
+island("#clock", (root, host) => {
+  root.textContent = new Date().toLocaleTimeString();
+  host.use("size", 16, v => { root.style.fontSize = v + "px"; });    // 外から値を受け取る
+  root.onclick = () => host.emit("clock:tap", {at: Date.now()});     // 外へ知らせる
+});
+</script>
+```
+
+`island()` は `js-island.js` より後ろに書いてください。詳しくは `js-island.js` の先頭と、見本の `example/game.html` にあります。
 
 ## PHP本体について
 

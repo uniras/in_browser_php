@@ -1,13 +1,16 @@
 // ページの中に、JSで動く「島」を置く。島の中は自由、外とのやり取りは host だけを通す。
 //
-//   <js-island id="clock" data-size="24">
-//     <script>
-//     island((root, host) => {
-//       host.use("size", 16, v => { root.style.fontSize = v + "px"; });
-//       root.onclick = () => host.emit("clock:tap", {at: Date.now()});
-//     });
-//     </script>
-//   </js-island>
+// HTMLには置き場所だけを書く:
+//   <js-island id="clock" data-size="24"></js-island>
+//
+// 処理は別の場所に書く（<head> の <script> でも、別の .js ファイルでもよい。タグより前でも後でもよい）:
+//   island("#clock", (root, host) => {
+//     host.use("size", 16, v => { root.style.fontSize = v + "px"; });
+//     root.onclick = () => host.emit("clock:tap", {at: Date.now()});
+//   });
+//
+// "#clock" はCSSのセレクター。合う島すべてで動き、あとからページに差し込まれた島でも動く。
+// 島が1つだけなら省いて island((root, host) => {...}) とも書ける
 //
 // 受け取る: host.use(名前, 初期値, v => {...})
 //   まず初期値で呼ばれ、外から値が来たり変わったりするたびに呼ばれる。来なければ初期値のまま動く
@@ -17,10 +20,8 @@
 // 知らせる: host.emit("clock:tap", {...})   タグから CustomEvent として出る。名前には : が要る
 // 絞る:     from="coins" で読める要素を、events="clock:tap" で出せるイベントを限定できる
 //
-// 島のコードの置き場所:
-//   タグの中の <script>            island(fn)
-//   離れた場所（別の .js など）    island("#clock", fn)   セレクターに合う島すべてで動く
-//   別のHTML <js-island src="clock.html">   そのHTMLの中で island(fn)。iframeになる。単体で開いても動く
+// 別のHTMLに分ける: <js-island src="clock.html"></js-island> と書き、そのHTMLの中で island(fn) を呼ぶ。
+//   iframeになる。clock.html を単体で開いても動く
 (() => {
   const start = (setup, root, props, emit, want = () => {}) => {
     const users = [];
@@ -41,6 +42,7 @@
     return next => { props = next; users.forEach(f => f()); };
   };
 
+  const defs = [];                       // セレクター付きの定義。あとから来た島にも使う
   window.island = (selector, setup) => {
     if (!setup) [selector, setup] = [null, selector];
     const own = document.currentScript?.closest("js-island");
@@ -48,10 +50,11 @@
       customElements.upgrade(own);      // htmxなどが差し込む途中だと、まだただのタグのことがある
       return own.run(setup);
     }
+    if (selector) defs.push([selector, setup]);
     const place = () => {
-      const free = [...document.querySelectorAll(selector ?? "js-island:not([src])")].filter(el => !el.running);
+      const free = [...document.querySelectorAll(selector ?? "js-island:not([src])")].filter(el => !el.running && !el.hasAttribute("src"));
       if (free.length) return (selector ? free : free.slice(0, 1)).forEach(el => el.run(setup));
-      if (selector) return console.warn(`js-island: "${selector}" に合う島がありません`);
+      if (selector) return console.info(`js-island: "${selector}" に合う島はまだありません`);
       if (!document.querySelector("js-island")) alone(setup);
     };
     document.readyState === "loading" ? document.addEventListener("DOMContentLoaded", place) : place();
@@ -117,7 +120,10 @@
       this.#watch(this, {attributes: true});
       this.#watch(document.documentElement, {subtree: true, childList: true, attributes: true, attributeFilter: ["open"]});
       const src = this.getAttribute("src");
-      if (src) this.#startFrame(src);
+      if (src) return this.#startFrame(src);
+      if (this.running || document.readyState === "loading") return;     // 読み込み中は island() の側でまとめて始める
+      const def = defs.find(([selector]) => this.matches(selector));
+      if (def) this.run(def[1]);
     }
     run(setup) {                        // 同じページに書いた場合
       this.running = true;
