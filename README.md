@@ -26,6 +26,9 @@ HTMLの中に書いたPHPを、ブラウザの中で動かします。サーバ�
 - `data-file` の名前がそのまま `hx-get` / `hx-post` などの宛先になります。書いていない名前宛ての通信は普通に外へ出ます。
 - `<script>` の `crossorigin` は付けたままにしてください。StackBlitzのように制限の厳しい環境では、これがないと読み込みが止められます。
 - `data-file` 同士は `require 'db.php';` で読み込めます。
+- PHPを別ファイルに出すなら `<script type="text/x-php" src="memos.php"></script>` と書きます。名前はファイル名と同じになり、変えたいときだけ `data-file` を付けます。`require` で読むファイルも1行ずつ書いてください。中に書いたものと混ぜられます。
+  - `file://` で直接開いたページと、PHPが動くサーバーの上では使えません（ソースを読み取れないため）。
+  - 外に出したPHPは、URLを知っていれば誰でも中身を読めます。
 - PHPの中で `</script>` を出力したいときは `<\/script>` と書きます。
 - SQLite（PDO）と mbstring が使えます。DBは `new PDO('sqlite:' . __DIR__ . '/data/app.db')` のように開きます。
 - PHPが書いたファイルはブラウザに保存され、次に開いたときも残ります（OPFS → IndexedDB → localStorage → メモリの順に、使えるものを使用）。

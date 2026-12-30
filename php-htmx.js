@@ -2,6 +2,7 @@
 //   <script crossorigin src="https://uniras.github.io/in_browser_php/php-htmx.js"></script>
 //   <script type="text/x-php" data-file="hello.php"><?= "こんにちは" ?></script>
 //   <button hx-get="hello.php">押す</button>
+// PHPを別ファイルにするなら <script type="text/x-php" src="hello.php"></script>
 // data-file に書いた名前宛ての htmx 4 の通信だけを引き受け、それ以外はそのまま通す。
 (() => {
   // type="module" や import で読まれると currentScript が無いので、タグを探す
@@ -18,15 +19,44 @@
 
   // ---- HTMLに書かれたファイルを集める ------------------------------------
   //   PHPから見ると、どれも /project/public/ に置いてあるように見える（require も使える）
+  //   src="memos.php" と書けば中身を外のファイルから読む。data-file を省くとファイル名がそのまま名前になる
   const blocks = () => {
-    const files = {};
-    for (const el of document.querySelectorAll('script[type^="text/"][data-file]')) {
+    const found = {};
+    for (const el of document.querySelectorAll('script[type^="text/"][data-file], script[type="text/x-php"][src]')) {
       if (el.type === "text/javascript") continue;
-      // 先頭の改行を消す（<?php の前に空白が出力されると header() が使えない）。</script> は <\/script> と書く
-      files["public/" + el.dataset.file.replace(/^\.?\//, "")] = new TextEncoder().encode(el.textContent.replace(/^\s+/, "").replace(/<\\\/script/gi, "</script"));
+      const src = el.getAttribute("src"), name = el.dataset.file || (/^([a-z]+:)?\/\//i.test(src) ? new URL(src, document.baseURI).pathname.split("/").pop() : src.split(/[?#]/)[0]);
+      found["public/" + name.replace(/^\.?\//, "")] = el;
     }
-    return files;
+    return found;
   };
+  const loaded = new Map();                      // 外のファイル: 1ページにつき1回だけ読む
+  function loadSrc(src) {
+    const url = new URL(src, document.baseURI).href;
+    if (!loaded.has(url)) loaded.set(url, (async () => {
+      let why;
+      try {
+        const res = await RAW(url, {cache: "no-cache"}), text = await res.text();
+        if (!res.ok) why = "HTTP " + res.status;
+        // 無いファイルの代わりに index.html が返る場合や、サーバーがPHPを実行してしまった場合
+        else if (/<script[^>]+text\/x-php/i.test(text) || (!text.includes("<?") && (res.headers.get("content-type") ?? "").includes("html"))) why = "PHPのソースではないものが返ってきました";
+        else return text;
+      } catch (e) { why = location.protocol === "file:" ? "file:// では外のファイルを読めません。HTMLの中に書いてください" : e.message; }
+      loaded.delete(url);
+      console.error(`PHP: ${src} を読めません（${why}）`);
+      return null;
+    })());
+    return loaded.get(url);
+  }
+  async function readSources() {
+    const files = {};
+    await Promise.all(Object.entries(blocks()).map(async ([name, el]) => {
+      const src = el.getAttribute("src");
+      // 中に書いた場合は先頭の改行を消す（<?php の前に空白が出力されると header() が使えない）。</script> は <\/script> と書く
+      const text = src ? await loadSrc(src) : el.textContent.replace(/^\s+/, "").replace(/<\\\/script/gi, "</script");
+      if (text !== null) files[name] = new TextEncoder().encode(text);
+    }));
+    return files;
+  }
   const toPath = u => {                          // URL → ブロックの名前。該当がなければ null
     const dir = new URL(".", document.baseURI);
     if (u.host !== dir.host || u.protocol !== dir.protocol || !u.pathname.startsWith(dir.pathname)) return null;
@@ -252,7 +282,7 @@
           else if (data.type === "fatal") ng(new Error("PHPを起動できません: " + data.error));
           else pending?.(data);
         };
-        worker.postMessage({type: "boot", ...cdn, sources: blocks(), files, tz: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"});
+        worker.postMessage({type: "boot", ...cdn, sources: {}, files, tz: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"});
       };
       start();
     });
@@ -293,8 +323,9 @@
     if (headers.has("content-type")) server.CONTENT_TYPE = headers.get("content-type");
     const isForm = method === "POST" && (server.CONTENT_TYPE ?? "").startsWith("application/x-www-form-urlencoded");
 
-    await prepare();
-    const res = await exec({type: "run", path, sources: blocks(), files, req: {query, form: isForm ? form : "", server}});
+    const [sources] = await Promise.all([readSources(), prepare()]);
+    if (!sources[path]) return new Response(path.replace("public/", "") + " を読めません", {status: 404});
+    const res = await exec({type: "run", path, sources, files, req: {query, form: isForm ? form : "", server}});
     if (res.log) console.error(res.log.trim());
     if (res.type === "crash") {
       console.error("PHP: " + res.error);
