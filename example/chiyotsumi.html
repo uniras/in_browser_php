@@ -28,6 +28,7 @@ dialog::backdrop { background: rgb(40 25 15 / .5) }
 dialog form { margin-top: 16px }
 [hidden] { display: none }
 @media (max-width: 700px) { main { grid-template-columns: 1fr } }
+@media (max-height: 500px) { js-island { height: 96svh; min-height: 0 } main { padding: 4px 12px } }
 </style>
 <script defer crossorigin src="https://cdn.jsdelivr.net/npm/phaser@4/dist/phaser.min.js"></script>
 <script crossorigin src="https://uniras.github.io/in_browser_php/js-island.js"></script>
@@ -170,7 +171,7 @@ island("#game", (root, host) => {
   if (!window.Phaser) { root.textContent = "Phaserを読み込めませんでした。通信を確認して、ページを開き直してください。"; return; }
 
   // ---- 外から来るかもしれない値。来なければこの初期値で遊べる ----------------
-  const out = {mode: "marathon", theme: "haru", ghost: true, fast: false, best: ""};
+  const out = {mode: "marathon", theme: "haru", ghost: true, fast: false, pad: false, best: ""};
   let game = null;
   for (const k of Object.keys(out)) host.use(k, out[k], v => { out[k] = v; game?.events.emit("outside"); });
 
@@ -183,7 +184,8 @@ island("#game", (root, host) => {
   const theme = () => THEMES[out.theme] ?? THEMES.haru, themeKey = () => THEMES[out.theme] ? out.theme : "haru";
   const hex = s => parseInt(s.slice(1), 16);
   const FONT = 'system-ui, "Hiragino Sans", "Yu Gothic UI", sans-serif';
-  const calm = matchMedia("(prefers-reduced-motion: reduce)").matches, finger = matchMedia("(pointer: coarse)").matches;
+  const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  let finger = matchMedia("(pointer: coarse)").matches;    // 指で触られたと分かったときにも true になる
   const clock = (s, fine) => `${Math.floor(s / 60)}:${(s % 60).toFixed(fine ? 2 : 0).padStart(fine ? 5 : 2, "0")}`;
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
   const size = () => [Math.max(200, root.clientWidth) * dpr, Math.max(200, root.clientHeight) * dpr].map(Math.round);
@@ -313,7 +315,7 @@ island("#game", (root, host) => {
       this.children.removeAll(true);
       const {width: W, height: H} = this.scale, u = unit(this), th = theme(), tall = this.tall = W < H * .95;
       this.cameras.main.setBackgroundColor(th.bg);
-      const top = tall ? 92 * u : 0, foot = tall ? (finger ? 74 * u : 10 * u) : 0;
+      const pad = finger || out.pad, top = tall ? 92 * u : 0, foot = tall ? (pad ? 74 * u : 10 * u) : 0;
       const c = this.c = Math.floor(tall ? Math.min((W - 20 * u) / 10, (H - top - foot) / 20) : Math.min((H - 20 * u) / 20, W / 21.5));
       const bx = this.bx = Math.round((W - c * 10) / 2), by = this.by = Math.round(tall ? top + (H - top - foot - c * 20) / 2 : (H - c * 20) / 2);
       const g = this.add.graphics();
@@ -325,17 +327,18 @@ island("#game", (root, host) => {
       const box = this.box = this.add.container(bx, by), img = (into, tex = "flash") => { const i = this.add.image(0, 0, tex).setVisible(false); into?.add(i); return i; };
       this.shadow = Array.from({length: 4}, () => img(box, "ghost"));
       this.tiles = Array.from({length: 200}, (_, i) => img(box).setPosition((i % 10 + .5) * c, (Math.floor(i / 10) + .5) * c));
-      this.active = Array.from({length: 4}, () => img(box)); this.nexts = Array.from({length: tall ? 3 : 5}, () => Array.from({length: 4}, () => img())); this.stock = Array.from({length: 4}, () => img());
+      this.active = Array.from({length: 4}, () => img(box)); this.nexts = Array.from({length: tall || pad ? 3 : 5}, () => Array.from({length: 4}, () => img())); this.stock = Array.from({length: 4}, () => img());
 
       const text = (x, y, s, px, color, ox = .5) => this.add.text(x, y, s, {fontFamily: FONT, fontSize: Math.round(px * u) + "px", fontStyle: "700", color}).setOrigin(ox, 0);
       this.spots = [];                                    // 指やマウスで押せる場所
       if (tall) {
         this.small = Math.min(c * .62, 15 * u); this.stockAt = [44 * u, 54 * u]; this.nextAt = i => [W - 44 * u - (this.nexts.length - 1 - i) * 0, 0].map((v, k) => k ? 54 * u : W - (150 - i * 52) * u);
         text(44 * u, 8 * u, "取り置き", 12, th.sub); text(W - 98 * u, 8 * u, "次", 12, th.sub);
-        this.main = text(W / 2 - 24 * u, 8 * u, "", 20, th.ink); this.info = text(W / 2 - 24 * u, 36 * u, "", 13, th.sub).setAlign("center");
+        this.main = text(W / 2 - 36 * u, 8 * u, "", 20, th.ink); this.info = text(W / 2 - 36 * u, 36 * u, "", 13, th.sub).setAlign("center");
         this.spots.push({x: 4 * u, y: 4 * u, w: 84 * u, h: 80 * u, act: "hold"});
-        this.icon(W / 2 - 24 * u, 74 * u, "止める", "pause", u, th);
-        if (finger) {
+        this.icon(W / 2 - 36 * u, 74 * u, "止める", "pause", u, th);
+        if (pad) {
+          g.lineStyle(dpr, hex(th.edge)).strokeRoundedRect(4 * u, 4 * u, 80 * u, 76 * u, 9 * u);
           const names = [["◀", "left"], ["▶", "right"], ["↻", "cw"], ["▼", "soft"], ["落とす", "drop"]], bw = (W - 12 * u) / 5;
           names.forEach(([s, act], i) => this.key(6 * u + bw * (i + .5), H - 36 * u, bw - 6 * u, 56 * u, s, act, u, th));
         }
@@ -345,9 +348,15 @@ island("#game", (root, host) => {
         text(lx, by, "取り置き", 13, th.sub); text(rx, by, "次", 13, th.sub);
         this.main = text(lx, by + c * 5, "", 24, th.ink); this.info = text(lx, by + c * 5 + 34 * u, "", 14, th.sub).setAlign("center").setLineSpacing(4 * u);
         this.spots.push({x: lx - c * 2, y: by, w: c * 4, h: c * 3.6, act: "hold"});
-        this.icon(lx, by + c * 19.2, "止める", "pause", u, th);
-        this.sound = this.icon(rx, by + c * 19.2, muted ? "音 切" : "音 入", "mute", u, th);
-        if (W / u > 620) this.help = text(lx, by + c * 11, "←→ 動かす\n↑ X 回す　Z 逆\n↓ 下げる\nSpace 落とす\nC 取り置き", 12, th.sub).setAlign("center").setLineSpacing(3 * u);
+        const low = by + c * (pad ? 10.8 : 19.2);
+        this.icon(lx, low, "止める", "pause", u, th);
+        this.sound = this.icon(rx, low, muted ? "音 切" : "音 入", "mute", u, th);
+        if (pad) {                                        // 横長の画面: 左手で動かし、右手で回す・落とす
+          g.lineStyle(dpr, hex(th.edge)).strokeRoundedRect(lx - c * 2, by - 4 * u, c * 4, c * 3.8, 9 * u);
+          const kw = Math.min((bx - 24 * u) / 2, 84 * u), kh = Math.min(kw * .9, c * 3.6, 72 * u), gap = 6 * u, x1 = 8 * u + kw / 2, x2 = W - 8 * u - kw / 2, y1 = H - 8 * u - kh / 2, y2 = y1 - kh - gap, wide = kw * 2 + gap;
+          this.key(x1, y1, kw, kh, "◀", "left", u, th); this.key(x1 + kw + gap, y1, kw, kh, "▶", "right", u, th); this.key(x1 + (kw + gap) / 2, y2, wide, kh, "▼", "soft", u, th);
+          this.key(x2 - kw - gap, y1, kw, kh, "↺", "ccw", u, th); this.key(x2, y1, kw, kh, "↻", "cw", u, th); this.key(x2 - (kw + gap) / 2, y2, wide, kh, "落とす", "drop", u, th);
+        } else if (W / u > 620) text(lx, by + c * 11, "←→ 動かす\n↑ X 回す　Z 逆\n↓ 下げる\nSpace 落とす\nC 取り置き", 12, th.sub).setAlign("center").setLineSpacing(3 * u);
       }
       this.petals = this.add.particles(0, 0, "petal", {emitting: false, speedX: {min: -90 * u, max: 90 * u}, speedY: {min: -160 * u, max: -20 * u}, gravityY: 320 * u, rotate: {min: 0, max: 360}, scale: {start: .5 * u, end: .15 * u}, alpha: {start: 1, end: 0}, lifespan: 800});
       this.voice = this.add.text(bx + c * 5, by + c * 6, "", {fontFamily: FONT, fontSize: Math.round(26 * u) + "px", fontStyle: "800", color: th.main, stroke: th.board, strokeThickness: 7 * u, align: "center"}).setOrigin(.5).setAlpha(0);
@@ -359,7 +368,7 @@ island("#game", (root, host) => {
     key(x, y, w, h, s, act, u, th) {
       this.add.graphics().fillStyle(hex(th.btn)).fillRoundedRect(x - w / 2, y - h / 2, w, h, 9 * u).lineStyle(dpr, hex(th.edge)).strokeRoundedRect(x - w / 2, y - h / 2, w, h, 9 * u);
       this.add.text(x, y, s, {fontFamily: FONT, fontSize: Math.round((s.length > 1 ? 14 : 22) * u) + "px", fontStyle: "700", color: th.ink}).setOrigin(.5);
-      this.spots.push({x: x - w / 2, y: y - h / 2, w, h, act});
+      this.spots.push({x: x - w / 2, y: y - h / 2, w, h, act, key: true});
     }
 
     // 操作。キーも指もここで「動き」に直す。
@@ -377,7 +386,9 @@ island("#game", (root, host) => {
         if (!this.scene.isActive()) return;
         const [x, y] = at(e), s = this.spots.find(s => x >= s.x && x <= s.x + s.w && y >= s.y && y <= s.y + s.h);
         fingers.set(e.pointerId, {act: s?.act, x, y, fromX: x, fromY: y, time: e.timeStamp, touch: e.pointerType !== "mouse"});
-        if (s) this.press(s.act);
+        if (!s) return;
+        this.press(s.act);
+        if (s.key && this.scene.isActive()) { const f = this.add.rectangle(s.x, s.y, s.w, s.h, hex(theme().main), .35).setOrigin(0); this.tweens.add({targets: f, alpha: 0, duration: 160, onComplete: () => f.destroy()}); }
       });
       on("pointermove", e => {                            // 盤の上: 横になぞると動き、ゆっくり下げると落ちる
         const f = fingers.get(e.pointerId);
@@ -507,8 +518,11 @@ island("#game", (root, host) => {
   host.use("modal", false, v => { modal = v; if (v) game.scene.getScene("Play")?.halt?.(); });      // 前にダイアログが開いたら止める
   game.events.once("ready", () => {
     const c = game.canvas;
-    c.tabIndex = 0; c.style.cssText += ";display:block;outline:none;touch-action:none"; c.setAttribute("aria-label", "千代つみ。矢印キーで選び、Enterで決める");
-    c.addEventListener("pointerdown", () => c.focus({preventScroll: true}));
+    c.tabIndex = 0; c.style.cssText += ";display:block;outline:none;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none"; c.setAttribute("aria-label", "千代つみ。矢印キーで選び、Enterで決める");
+    c.addEventListener("pointerdown", e => {
+      c.focus({preventScroll: true});
+      if (e.pointerType !== "mouse" && !finger) { finger = true; const play = game.scene.getScene("Play"); if (play.scene.isActive()) play.build(); }
+    }, {capture: true});
     new ResizeObserver(() => { const [w, h] = size(); if (w !== game.scale.width || h !== game.scale.height) game.scale.resize(w, h); }).observe(root);
   });
 });
@@ -572,7 +586,7 @@ $name = $_POST['name'] ?? ''; $value = $_POST['value'] ?? '';
 $ok = $_SERVER['REQUEST_METHOD'] === 'POST' && match ($name) {
     'mode' => isset(MODES[$value]),
     'theme' => isset(THEMES[$value]) && total() >= THEMES[$value][1],
-    'ghost', 'fast' => in_array($value, ['0', '1'], true),
+    'ghost', 'fast', 'pad' => in_array($value, ['0', '1'], true),
     default => false,
 };
 if (!$ok) { http_response_code(400); exit; }
@@ -587,7 +601,7 @@ require 'db.php';
 
 const MODES = ['marathon' => 'じっくり', 'sprint' => '四十段', 'ultra' => '二分'];
 const THEMES = ['haru' => ['春霞', 0], 'ai' => ['藍染', 40], 'yoru' => ['夜桜', 120]];      // 名前、使えるようになる通算の段数
-const FIRST = ['mode' => 'marathon', 'theme' => 'haru', 'ghost' => '1', 'fast' => '0'];
+const FIRST = ['mode' => 'marathon', 'theme' => 'haru', 'ghost' => '1', 'fast' => '0', 'pad' => '0'];
 
 function get(string $name): string {
     $st = db()->prepare('SELECT value FROM state WHERE name = ?');
@@ -613,7 +627,7 @@ function best(string $mode): string { $r = top($mode, 1); return $r ? show($r[0]
 function respond(string $body): void {
     $mode = get('mode');
     header('HX-Trigger: ' . json_encode(['island:props' => ['target' => '#game', 'mode' => $mode, 'theme' => get('theme'),
-        'ghost' => get('ghost') === '1', 'fast' => get('fast') === '1', 'best' => best($mode)]]));
+        'ghost' => get('ghost') === '1', 'fast' => get('fast') === '1', 'pad' => get('pad') === '1', 'best' => best($mode)]]));
     echo $body, modes($mode), menu();
 }
 // 押すと set.php へ送るボタン
@@ -629,10 +643,11 @@ function modes(string $now): string {
 function menu(): string {
     $total = total(); $themes = '';
     foreach (THEMES as $k => [$name, $need]) $themes .= choice('theme', $k, $name, $total >= $need ? '使える' : "通算{$need}段で使える（いま{$total}段）", get('theme') === $k, $total < $need);
-    $ghost = get('ghost') === '1'; $fast = get('fast') === '1';
+    $ghost = get('ghost') === '1'; $fast = get('fast') === '1'; $pad = get('pad') === '1';
     return '<div id="menu" hx-swap-oob="innerMorph"><h3>着せ替え</h3><div class="list">' . $themes . '</div><h3>設定</h3><div class="list">'
         . choice('ghost', $ghost ? '0' : '1', '落ちる先の影', $ghost ? '出す' : '出さない', $ghost)
-        . choice('fast', $fast ? '0' : '1', '横移動を速くする', $fast ? '速い' : 'ふつう', $fast) . '</div></div>';
+        . choice('fast', $fast ? '0' : '1', '横移動を速くする', $fast ? '速い' : 'ふつう', $fast)
+        . choice('pad', $pad ? '0' : '1', '画面のボタン', $pad ? 'いつも出す' : '指で触ると出す', $pad) . '</div></div>';
 }
 function board(string $mode, string $message = ''): string {
     $rows = top($mode, 5);
