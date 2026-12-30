@@ -1,0 +1,672 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>千代つみ</title>
+<style>
+:root { color-scheme: light; --bg: #efe5d3; --panel: #fbf5e9; --ink: #3b2f2a; --sub: #74645a; --line: #d8c9b0; --red: #b23a31 }
+* { box-sizing: border-box }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.6 system-ui, "Hiragino Sans", "Yu Gothic UI", sans-serif }
+main { max-width: 960px; margin: auto; padding: 12px; display: grid; grid-template-columns: 1fr 1fr; gap: 20px 32px }
+js-island { grid-column: 1 / -1; display: block; height: min(82svh, 680px); min-height: 420px; border-radius: 10px; overflow: hidden; background: #f3ead9; border: 1px solid var(--line) }
+h2 { font-size: 1.05rem; margin: 0 0 8px }
+h3 { font-size: .95rem; margin: 16px 0 6px }
+p { margin: 0 }
+button { font: inherit; color: inherit; cursor: pointer; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); padding: 10px 16px; min-height: 44px }
+button:hover:not(:disabled) { border-color: var(--red) }
+button:disabled { cursor: default; opacity: .55 }
+button[aria-pressed=true] { border-color: var(--red); box-shadow: inset 4px 0 var(--red) }
+:focus-visible { outline: 2px solid var(--red); outline-offset: 2px }
+small { color: var(--sub) }
+.list { display: grid; gap: 8px }
+.list button { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; width: 100%; text-align: left }
+#board ol { margin: 0; padding-left: 1.6em }
+#board li b { font-variant-numeric: tabular-nums; margin-right: 8px }
+dialog { border: 1px solid var(--line); border-radius: 12px; padding: 20px; width: min(460px, 94vw); background: var(--bg); color: var(--ink) }
+dialog::backdrop { background: rgb(40 25 15 / .5) }
+dialog form { margin-top: 16px }
+[hidden] { display: none }
+@media (max-width: 700px) { main { grid-template-columns: 1fr } }
+</style>
+<script defer crossorigin src="https://cdn.jsdelivr.net/npm/phaser@4/dist/phaser.min.js"></script>
+<script crossorigin src="https://uniras.github.io/in_browser_php/js-island.js"></script>
+
+<!-- 遊びの決まり。画面のことは知らない -->
+<script>
+class Stack {
+  static W = 10; static H = 22;                           // 上の2段は画面の外
+  static SHAPES = [                                       // 並び: I O T S Z J L。[一辺, マス...]
+    [4, [0, 1], [1, 1], [2, 1], [3, 1]], [2, [0, 0], [1, 0], [0, 1], [1, 1]], [3, [1, 0], [0, 1], [1, 1], [2, 1]], [3, [1, 0], [2, 0], [0, 1], [1, 1]],
+    [3, [0, 0], [1, 0], [1, 1], [2, 1]], [3, [0, 0], [0, 1], [1, 1], [2, 1]], [3, [2, 0], [0, 1], [1, 1], [2, 1]],
+  ].map(([n, ...cells]) => {
+    const turns = [cells];
+    for (let i = 0; i < 3; i++) turns.push(turns[i].map(([x, y]) => [n - 1 - y, x]));
+    return {n, turns};
+  });
+  // 回したときに壁や床から逃げる量（広く使われているSRS方式。yは下が正）
+  static KICKS = (() => {
+    const flip = k => k.map(([x, y]) => [-x || 0, -y || 0]);
+    const a = [[0, 0], [-1, 0], [-1, -1], [0, 2], [-1, 2]], b = [[0, 0], [1, 0], [1, -1], [0, 2], [1, 2]];
+    const c = [[0, 0], [-2, 0], [1, 0], [-2, 1], [1, -2]], d = [[0, 0], [-1, 0], [2, 0], [-1, -2], [2, 1]];
+    return {
+      other: {"01": a, "10": flip(a), "12": flip(a), "21": a, "23": b, "32": flip(b), "30": flip(b), "03": b},
+      long: {"01": c, "10": flip(c), "12": d, "21": flip(d), "23": flip(c), "32": c, "30": flip(d), "03": d},
+    };
+  })();
+
+  constructor(mode, notify = () => {}) {
+    this.mode = mode; this.notify = notify;
+    this.rows = Array.from({length: Stack.H}, () => Array(Stack.W).fill(-1));
+    this.queue = []; this.held = -1; this.canHold = true; this.over = false; this.done = false;
+    this.score = this.lines = this.time = this.fall = this.rest = this.moves = this.clearTime = 0;
+    this.combo = -1; this.special = false; this.full = [];
+    this.next();
+  }
+  get level() { return this.mode === "sprint" ? 1 : Math.min(15, 1 + Math.floor(this.lines / 10)); }
+  get speed() { return (.8 - (this.level - 1) * .007) ** (this.level - 1); }          // 1段落ちるのにかかる秒数
+
+  cells(p = this.piece) { return Stack.SHAPES[p.kind].turns[p.turn].map(([x, y]) => [p.x + x, p.y + y]); }
+  fits(p) { return this.cells(p).every(([x, y]) => x >= 0 && x < Stack.W && y < Stack.H && (y < 0 || this.rows[y][x] < 0)); }
+  try(change) {
+    const p = {...this.piece, ...change};
+    if (!this.fits(p)) return false;
+    this.piece = p; return true;
+  }
+  fill() {                                                // 7種を1つずつ袋に入れ、混ぜて出す
+    while (this.queue.length < 7) {
+      const bag = [0, 1, 2, 3, 4, 5, 6];
+      for (let i = 6; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [bag[i], bag[j]] = [bag[j], bag[i]]; }
+      this.queue.push(...bag);
+    }
+  }
+  next(kind) {
+    this.fill();
+    kind ??= this.queue.shift(); this.fill();
+    this.piece = {kind, turn: 0, x: kind === 1 ? 4 : 3, y: 0};
+    this.fall = this.rest = this.moves = 0; this.twisted = false;
+    if (!this.fits(this.piece)) { this.over = true; this.notify("over"); return; }
+    this.try({y: 1});
+  }
+
+  get busy() { return this.over || this.full.length > 0; }
+  touched() { if (this.rest > 0 && this.moves < 15) { this.rest = 0; this.moves++; } }   // 着地後も少しは動かせる
+  shift(dx) {
+    if (this.busy || !this.try({x: this.piece.x + dx})) return false;
+    this.twisted = false; this.touched(); this.notify("move"); return true;
+  }
+  rotate(dir) {
+    if (this.busy) return false;
+    const {kind, turn, x, y} = this.piece, to = (turn + dir + 4) % 4;
+    if (kind === 1) return true;
+    for (const [dx, dy] of Stack.KICKS[kind === 0 ? "long" : "other"][`${turn}${to}`])
+      if (this.try({turn: to, x: x + dx, y: y + dy})) { this.twisted = true; this.touched(); this.notify("turn"); return true; }
+    return false;
+  }
+  down() {                                                // 自分で1段下げる
+    if (this.busy || !this.try({y: this.piece.y + 1})) return false;
+    this.score++; this.fall = 0; this.twisted = false; return true;
+  }
+  drop() {
+    if (this.busy) return;
+    const from = this.piece.y;
+    this.piece = this.landing();
+    if (this.piece.y > from) this.twisted = false;
+    this.score += (this.piece.y - from) * 2; this.notify("drop", this.piece.y - from); this.lock();
+  }
+  hold() {
+    if (this.busy || !this.canHold) return;
+    const was = this.held; this.held = this.piece.kind;
+    this.next(was < 0 ? undefined : was); this.canHold = false; this.notify("hold");
+  }
+  landing() { const p = {...this.piece}; while (this.fits({...p, y: p.y + 1})) p.y++; return p; }
+
+  step(dt) {
+    if (this.over) return;
+    this.time += dt;
+    if (this.mode === "ultra" && this.time >= 120) { this.time = 120; return this.finish(); }
+    if (this.full.length) { if ((this.clearTime -= dt) <= 0) this.collapse(); return; }
+    if (!this.fits({...this.piece, y: this.piece.y + 1})) {
+      if ((this.rest += dt) >= .5) this.lock();
+      return;
+    }
+    this.fall += dt;
+    while (this.fall >= this.speed && this.try({y: this.piece.y + 1})) { this.fall -= this.speed; this.twisted = false; this.rest = 0; }
+  }
+  lock() {
+    const cells = this.cells(), {kind, x, y} = this.piece;
+    const wall = (cx, cy) => cx < 0 || cx >= Stack.W || cy >= Stack.H || (cy >= 0 && this.rows[cy][cx] >= 0);
+    const twist = kind === 2 && this.twisted && [[0, 0], [2, 0], [0, 2], [2, 2]].filter(([a, b]) => wall(x + a, y + b)).length >= 3;
+    if (cells.every(([, cy]) => cy < 2)) { this.over = true; this.notify("over"); return; }
+    for (const [cx, cy] of cells) this.rows[cy][cx] = kind;
+    this.canHold = true;
+    this.full = this.rows.flatMap((r, i) => r.every(v => v >= 0) ? [i] : []);
+    const n = this.full.length, lv = this.level;
+    this.notify("lock", cells);
+    if (!n) { this.combo = -1; if (twist) { this.score += 400 * lv; this.notify("clear", {n, twist, combo: 0}); } return this.next(); }
+    this.combo++;
+    const strong = n === 4 || twist, again = strong && this.special;
+    let gain = (twist ? [0, 800, 1200, 1600] : [0, 100, 300, 500, 800])[n] * lv * (again ? 1.5 : 1) + 50 * this.combo * lv;
+    const empty = this.rows.every((r, i) => this.full.includes(i) || r.every(v => v < 0));
+    if (empty) gain += 2000 * lv;
+    this.special = strong; this.score += gain; this.clearTime = .3;
+    this.notify("clear", {n, twist, again, empty, combo: this.combo, gain});
+  }
+  collapse() {
+    const n = this.full.length, before = this.level;
+    this.rows = [...Array.from({length: n}, () => Array(Stack.W).fill(-1)), ...this.rows.filter((_, i) => !this.full.includes(i))];
+    this.full = []; this.lines += n;
+    if (this.lines >= {sprint: 40, marathon: 150}[this.mode]) return this.finish();
+    if (this.level > before) this.notify("level");
+    this.next();
+  }
+  finish() { this.done = this.over = true; this.notify("over"); }
+}
+</script>
+
+<!-- 見た目と操作。外とのやり取りは host だけを通す -->
+<script>
+island("#game", (root, host) => {
+  if (!window.Phaser) { root.textContent = "Phaserを読み込めませんでした。通信を確認して、ページを開き直してください。"; return; }
+
+  // ---- 外から来るかもしれない値。来なければこの初期値で遊べる ----------------
+  const out = {mode: "marathon", theme: "haru", ghost: true, fast: false, best: ""};
+  let game = null;
+  for (const k of Object.keys(out)) host.use(k, out[k], v => { out[k] = v; game?.events.emit("outside"); });
+
+  const MODES = {marathon: ["じっくり", "150段を目指す。だんだん速くなる"], sprint: ["四十段", "40段そろえるまでの速さを競う"], ultra: ["二分", "2分でどれだけ点を取れるか"]};
+  const THEMES = {
+    haru: {bg: "#f3ead9", board: "#fffaf0", grid: "#ece0ca", ink: "#3b2f2a", sub: "#74645a", main: "#b23a31", on: "#fff8ee", btn: "#fbf5e9", edge: "#cdbb9e", cells: ["#2f8f92", "#c9931c", "#87539f", "#568f45", "#bf4036", "#3c5aa0", "#cf6c26"]},
+    ai:   {bg: "#d9e3ea", board: "#f6fafc", grid: "#dfe9ef", ink: "#182c47", sub: "#4d6480", main: "#1f4577", on: "#f4f9fc", btn: "#eef4f8", edge: "#a9bccb", cells: ["#3f8fb0", "#a58b4c", "#4a5aa3", "#4f9a94", "#8a4560", "#1f3a66", "#6f93bd"]},
+    yoru: {bg: "#1d1928", board: "#282236", grid: "#342d45", ink: "#f2e8ee", sub: "#b5a8bd", main: "#e58aa5", on: "#2b1420", btn: "#322a42", edge: "#5a4e6d", cells: ["#4fb3b8", "#e0b04a", "#ab7fd0", "#7dbb68", "#e2685f", "#6f8fdc", "#ea9450"]},
+  };
+  const theme = () => THEMES[out.theme] ?? THEMES.haru, themeKey = () => THEMES[out.theme] ? out.theme : "haru";
+  const hex = s => parseInt(s.slice(1), 16);
+  const FONT = 'system-ui, "Hiragino Sans", "Yu Gothic UI", sans-serif';
+  const calm = matchMedia("(prefers-reduced-motion: reduce)").matches, finger = matchMedia("(pointer: coarse)").matches;
+  const clock = (s, fine) => `${Math.floor(s / 60)}:${(s % 60).toFixed(fine ? 2 : 0).padStart(fine ? 5 : 2, "0")}`;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const size = () => [Math.max(200, root.clientWidth) * dpr, Math.max(200, root.clientHeight) * dpr].map(Math.round);
+  const unit = s => dpr * Phaser.Math.Clamp(Math.min(s.scale.width / dpr / 380, s.scale.height / dpr / 430), .72, 1.25);
+
+  // ---- 音 ---------------------------------------------------------------------
+  let audio = null, muted = false;
+  function note(freq, at = 0, time = .08, type = "triangle", vol = .07) {
+    if (muted || !audio) return;
+    const o = audio.createOscillator(), g = audio.createGain(), t = audio.currentTime + at;
+    o.type = type; o.frequency.setValueAtTime(freq, t);
+    g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(.0001, t + time);
+    o.connect(g).connect(audio.destination); o.start(t); o.stop(t + time);
+  }
+  const SCALE = [392, 440, 523, 587, 659, 784, 880, 1047, 1175, 1319];         // 5音の並び。続けてそろえるほど高くなる
+  const sounds = {
+    move: () => note(520, 0, .03, "sine", .03), turn: () => note(660, 0, .05, "sine", .05), hold: () => note(440, 0, .1, "sine", .06),
+    drop: () => note(130, 0, .12, "triangle", .14), lock: () => note(200, 0, .06, "triangle", .07), tap: () => note(620, 0, .05, "sine", .07),
+    clear: ({n, combo, twist}) => { for (let i = 0; i < Math.max(1, n) + (twist ? 1 : 0); i++) note(SCALE[Math.min(9, i * 2 + combo)], i * .06, .28, "triangle", .1); },
+    level: () => [523, 659, 880].forEach((f, i) => note(f, i * .09, .22)), done: () => [523, 659, 784, 1047].forEach((f, i) => note(f, i * .12, .4)), over: () => [440, 349, 262].forEach((f, i) => note(f, i * .16, .4)),
+  };
+
+  // ---- 絵: 7種のブロックを7つの和柄で描き分ける ---------------------------------
+  const CELL = 64;
+  const PATTERNS = [
+    c => { for (const [x, y] of [[0, 32], [32, 32], [64, 32], [16, 48], [48, 48], [0, 64], [32, 64], [64, 64], [16, 32], [48, 32]]) for (const r of [15, 9, 3.5]) arc(c, x, y, r, Math.PI, 0); for (const [x, y] of [[0, 16], [32, 16], [64, 16]]) for (const r of [15, 9, 3.5]) arc(c, x, y, r, Math.PI, 0); },   // 青海波
+    c => { for (const x of [0, 32, 64]) for (const y of [0, 32, 64]) { arc(c, x, y, 22.6); arc(c, x + 16, y + 16, 22.6); } },                                                          // 七宝
+    c => { for (const [x, y] of [[32, 32]]) for (let i = 0; i < 6; i++) { const a = i * Math.PI / 3 + Math.PI / 6, b = a + Math.PI / 3, p = (t, r) => [x + Math.cos(t) * r, y + Math.sin(t) * r]; path(c, [x, y], p(a, 30), p(b, 30)); path(c, [x, y], p(a + Math.PI / 6, 17), p(a, 30)); path(c, p(a + Math.PI / 6, 17), p(b, 30)); } },   // 麻の葉
+    c => { for (let x = 0; x < 4; x++) for (let y = 0; y < 4; y++) if ((x + y) % 2) c.fillRect(x * 16, y * 16, 16, 16); },                                                              // 市松
+    c => { for (let y = -32; y < 64; y += 16) { path(c, [2, y], [16, y + 14], [30, y]); path(c, [34, y + 14], [48, y], [62, y + 14]); } path(c, [32, 0], [32, 64]); },                       // 矢絣
+    c => { const h = (x, y, r) => path(c, ...Array.from({length: 7}, (_, i) => [x + Math.cos(i * Math.PI / 3) * r, y + Math.sin(i * Math.PI / 3) * r])); h(32, 32, 26); h(32, 32, 15); for (const [x, y] of [[-7, 9], [-7, 55], [71, 9], [71, 55]]) h(x, y, 26); },   // 亀甲
+    c => { for (let y = 0; y < 4; y++) for (let x = 0; x < 4; x++) { c.beginPath(); c.moveTo(x * 16, y * 16 + 16); c.lineTo(x * 16 + 8, y * 16); c.lineTo(x * 16 + 16, y * 16 + 16); c.fill(); } },   // 鱗
+  ];
+  function arc(c, x, y, r, a = 0, b = Math.PI * 2) { c.beginPath(); c.arc(x, y, r, a, b); c.stroke(); }
+  function path(c, ...p) { c.beginPath(); p.forEach(([x, y], i) => i ? c.lineTo(x, y) : c.moveTo(x, y)); c.stroke(); }
+
+  class Boot extends Phaser.Scene {
+    constructor() { super("Boot"); }
+    create() {
+      const tex = (name, w, h, draw) => { const t = this.textures.createCanvas(name, w, h), c = t.getContext(); c.lineJoin = c.lineCap = "round"; draw(c); t.refresh(); };
+      for (const [key, th] of Object.entries(THEMES)) th.cells.forEach((color, i) => tex(key + i, CELL, CELL, c => {
+        c.save(); c.beginPath(); c.roundRect(1.5, 1.5, CELL - 3, CELL - 3, 7); c.clip();
+        c.fillStyle = color; c.fillRect(0, 0, CELL, CELL);
+        c.strokeStyle = c.fillStyle = `rgba(255,250,235,${[3, 6].includes(i) ? .26 : .5})`; c.lineWidth = 2.2; PATTERNS[i](c);
+        const g = c.createLinearGradient(0, 0, 0, CELL); g.addColorStop(0, "rgba(255,255,255,.2)"); g.addColorStop(.5, "rgba(255,255,255,0)"); g.addColorStop(1, "rgba(40,15,10,.22)"); c.fillStyle = g; c.fillRect(0, 0, CELL, CELL); c.restore();
+        c.strokeStyle = "rgba(40,20,15,.35)"; c.lineWidth = 2; c.beginPath(); c.roundRect(2, 2, CELL - 4, CELL - 4, 7); c.stroke();
+      }));
+      tex("ghost", CELL, CELL, c => { c.strokeStyle = "#fff"; c.lineWidth = 5; c.setLineDash([9, 8]); c.beginPath(); c.roundRect(5, 5, CELL - 10, CELL - 10, 6); c.stroke(); c.fillStyle = "rgba(255,255,255,.16)"; c.fill(); });
+      tex("flash", 8, 8, c => { c.fillStyle = "#fff"; c.fillRect(0, 0, 8, 8); });
+      tex("petal", 24, 24, c => { c.fillStyle = "#fff"; c.beginPath(); c.moveTo(12, 22); c.bezierCurveTo(0, 14, 4, 2, 10, 3); c.lineTo(12, 6); c.lineTo(14, 3); c.bezierCurveTo(20, 2, 24, 14, 12, 22); c.fill(); });
+      this.scene.start("Title");
+    }
+  }
+
+  // ---- 部品: 文字とボタンの並ぶ画面 -----------------------------------------------
+  class Panel extends Phaser.Scene {
+    create(data) {
+      this.info = data; this.ready = this.time.now + (this.wait ?? 0);
+      const again = () => { this.children.removeAll(true); this.buttons = []; this.at = 0; this.layout(theme()); this.mark(); };
+      this.scale.on("resize", again); game.events.on("outside", again);
+      this.events.once("shutdown", () => { this.scale.off("resize", again); game.events.off("outside", again); });
+      this.input.keyboard.on("keydown", e => {
+        const step = {ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1}[e.key];
+        if (step) { e.preventDefault(); this.at = (this.at + step + this.buttons.length) % this.buttons.length; this.mark(); }
+        else if ((e.key === "Enter" || e.key === " ") && !e.repeat) { e.preventDefault(); if (this.time.now >= this.ready) this.buttons[this.at]?.tap(); }
+      });
+      again();
+    }
+    mark() { this.buttons.forEach((b, i) => b.paint(i === this.at)); }
+    veil(alpha) { this.add.rectangle(0, 0, this.scale.width, this.scale.height, hex(theme().bg), alpha).setOrigin(0).setInteractive(); }
+    label(x, y, s, px, color = theme().ink, weight = 600) {
+      return this.add.text(x, y, s, {fontFamily: FONT, fontSize: Math.round(px * unit(this)) + "px", fontStyle: String(weight), color, align: "center"}).setOrigin(.5);
+    }
+    button(x, y, w, h, s, tap, main = false) {
+      const u = unit(this), th = theme(), g = this.add.graphics();
+      this.label(x, y, s, 17, main ? th.on : th.ink, 700);
+      const b = {tap: () => { sounds.tap(); tap(); }, paint: on => {
+        g.clear().fillStyle(hex(main ? th.main : th.btn)).fillRoundedRect(x - w / 2, y - h / 2, w, h, 9 * u);
+        g.lineStyle((on ? 3 : 1) * u, hex(on ? th.ink : th.edge)).strokeRoundedRect(x - w / 2, y - h / 2, w, h, 9 * u);
+      }}, i = this.buttons.push(b) - 1;
+      this.add.zone(x, y, w, h).setInteractive({useHandCursor: true}).on("pointerover", () => { this.at = i; this.mark(); }).on("pointerup", () => this.time.now >= this.ready && b.tap());
+    }
+  }
+  function begin(scene) {
+    audio ??= new (window.AudioContext || window.webkitAudioContext)(); audio.resume();
+    for (const s of ["Title", "Result", "Pause", "Play"]) if (s !== scene.scene.key) game.scene.stop(s);
+    scene.scene.start("Play");
+  }
+
+  class Title extends Panel {
+    constructor() { super("Title"); }
+    layout(th) {
+      const {width: w, height: h} = this.scale, u = unit(this), x = w / 2, c = 30 * u, key = themeKey();
+      this.cameras.main.setBackgroundColor(th.bg);
+      // 下に積もった紙。種類ごとに形を置く
+      const heap = [[0, 0, 5], [1, 0, 5], [2, 0, 5], [0, 1, 5], [3, 0, 1], [4, 0, 1], [3, 1, 1], [4, 1, 1], [5, 0, 2], [6, 0, 2], [7, 0, 2], [6, 1, 2], [8, 0, 0], [9, 0, 0], [10, 0, 0], [11, 0, 0], [1, 1, 3], [2, 1, 3], [2, 2, 3], [7, 1, 4], [8, 1, 4], [8, 2, 4], [9, 1, 6], [10, 1, 6], [11, 1, 6], [11, 2, 6]], n = Math.ceil(w / c / 12);
+      for (let k = 0; k < n; k++) for (const [cx, cy, kind] of heap) this.add.image((k * 12 + cx + .5) * c, h - (cy + .5) * c, key + kind).setDisplaySize(c, c);
+      const y = h * .2;
+      ["千", "代", "つ", "み"].forEach((s, i) => {
+        const cx = x + (i - 1.5) * 62 * u, im = this.add.image(cx, y, key + [4, 2, 0, 1][i]).setDisplaySize(58 * u, 58 * u);
+        this.label(cx, y, s, 34, "#fffdf6", 800).setStroke("rgba(50,20,15,.65)", 7 * u);
+        if (!calm) { im.setAlpha(0); this.tweens.add({targets: im, alpha: 1, y: {from: y - 40 * u, to: y}, duration: 320, delay: i * 90, ease: "Bounce.out"}); }
+      });
+      const [name, about] = MODES[out.mode] ?? MODES.marathon;
+      this.label(x, y + 60 * u, name, 20, th.main, 800); this.label(x, y + 86 * u, about, 14, th.sub);
+      if (out.best) this.label(x, y + 110 * u, `最高 ${out.best}`, 14, th.ink, 700);
+      this.button(x, y + 156 * u, 210 * u, 50 * u, "はじめる", () => begin(this), true);
+      this.button(x, y + 212 * u, 210 * u, 44 * u, "着せ替えと設定", () => host.emit("menu:open"));
+    }
+  }
+
+  // ---- 遊ぶ画面 ------------------------------------------------------------------
+  class Play extends Phaser.Scene {
+    constructor() { super("Play"); }
+    create() {
+      this.mode = MODES[out.mode] ? out.mode : "marathon"; this.ready = .7; this.ended = false;
+      this.stack = new Stack(this.mode, (what, info) => this.heard(what, info));
+      this.build(); this.controls();
+      const redo = () => this.build();
+      this.scale.on("resize", redo); game.events.on("outside", redo);
+      this.events.once("shutdown", () => { this.scale.off("resize", redo); game.events.off("outside", redo); });
+      this.say("用意");
+    }
+
+    // 画面を組み立てる。大きさや着せ替えが変わったら作り直す
+    build() {
+      this.children.removeAll(true);
+      const {width: W, height: H} = this.scale, u = unit(this), th = theme(), tall = this.tall = W < H * .95;
+      this.cameras.main.setBackgroundColor(th.bg);
+      const top = tall ? 92 * u : 0, foot = tall ? (finger ? 74 * u : 10 * u) : 0;
+      const c = this.c = Math.floor(tall ? Math.min((W - 20 * u) / 10, (H - top - foot) / 20) : Math.min((H - 20 * u) / 20, W / 21.5));
+      const bx = this.bx = Math.round((W - c * 10) / 2), by = this.by = Math.round(tall ? top + (H - top - foot - c * 20) / 2 : (H - c * 20) / 2);
+      const g = this.add.graphics();
+      g.fillStyle(hex(th.board)).fillRect(bx, by, c * 10, c * 20).lineStyle(1, hex(th.grid));
+      for (let i = 1; i < 10; i++) g.lineBetween(bx + i * c, by, bx + i * c, by + c * 20);
+      for (let i = 1; i < 20; i++) g.lineBetween(bx, by + i * c, bx + c * 10, by + i * c);
+      g.lineStyle(3 * dpr, hex(th.edge)).strokeRect(bx - 2 * dpr, by - 2 * dpr, c * 10 + 4 * dpr, c * 20 + 4 * dpr);
+
+      const box = this.box = this.add.container(bx, by), img = (into, tex = "flash") => { const i = this.add.image(0, 0, tex).setVisible(false); into?.add(i); return i; };
+      this.shadow = Array.from({length: 4}, () => img(box, "ghost"));
+      this.tiles = Array.from({length: 200}, (_, i) => img(box).setPosition((i % 10 + .5) * c, (Math.floor(i / 10) + .5) * c));
+      this.active = Array.from({length: 4}, () => img(box)); this.nexts = Array.from({length: tall ? 3 : 5}, () => Array.from({length: 4}, () => img())); this.stock = Array.from({length: 4}, () => img());
+
+      const text = (x, y, s, px, color, ox = .5) => this.add.text(x, y, s, {fontFamily: FONT, fontSize: Math.round(px * u) + "px", fontStyle: "700", color}).setOrigin(ox, 0);
+      this.spots = [];                                    // 指やマウスで押せる場所
+      if (tall) {
+        this.small = Math.min(c * .62, 15 * u); this.stockAt = [44 * u, 54 * u]; this.nextAt = i => [W - 44 * u - (this.nexts.length - 1 - i) * 0, 0].map((v, k) => k ? 54 * u : W - (150 - i * 52) * u);
+        text(44 * u, 8 * u, "取り置き", 12, th.sub); text(W - 98 * u, 8 * u, "次", 12, th.sub);
+        this.main = text(W / 2 - 24 * u, 8 * u, "", 20, th.ink); this.info = text(W / 2 - 24 * u, 36 * u, "", 13, th.sub).setAlign("center");
+        this.spots.push({x: 4 * u, y: 4 * u, w: 84 * u, h: 80 * u, act: "hold"});
+        this.icon(W / 2 - 24 * u, 74 * u, "止める", "pause", u, th);
+        if (finger) {
+          const names = [["◀", "left"], ["▶", "right"], ["↻", "cw"], ["▼", "soft"], ["落とす", "drop"]], bw = (W - 12 * u) / 5;
+          names.forEach(([s, act], i) => this.key(6 * u + bw * (i + .5), H - 36 * u, bw - 6 * u, 56 * u, s, act, u, th));
+        }
+      } else {
+        const lx = bx - c * 2.9, rx = bx + c * 12.9; this.small = c * .78;
+        this.stockAt = [lx, by + c * 2.1]; this.nextAt = i => [rx, by + c * (2.1 + i * 2.7)];
+        text(lx, by, "取り置き", 13, th.sub); text(rx, by, "次", 13, th.sub);
+        this.main = text(lx, by + c * 5, "", 24, th.ink); this.info = text(lx, by + c * 5 + 34 * u, "", 14, th.sub).setAlign("center").setLineSpacing(4 * u);
+        this.spots.push({x: lx - c * 2, y: by, w: c * 4, h: c * 3.6, act: "hold"});
+        this.icon(lx, by + c * 19.2, "止める", "pause", u, th);
+        this.sound = this.icon(rx, by + c * 19.2, muted ? "音 切" : "音 入", "mute", u, th);
+        if (W / u > 620) this.help = text(lx, by + c * 11, "←→ 動かす\n↑ X 回す　Z 逆\n↓ 下げる\nSpace 落とす\nC 取り置き", 12, th.sub).setAlign("center").setLineSpacing(3 * u);
+      }
+      this.petals = this.add.particles(0, 0, "petal", {emitting: false, speedX: {min: -90 * u, max: 90 * u}, speedY: {min: -160 * u, max: -20 * u}, gravityY: 320 * u, rotate: {min: 0, max: 360}, scale: {start: .5 * u, end: .15 * u}, alpha: {start: 1, end: 0}, lifespan: 800});
+      this.voice = this.add.text(bx + c * 5, by + c * 6, "", {fontFamily: FONT, fontSize: Math.round(26 * u) + "px", fontStyle: "800", color: th.main, stroke: th.board, strokeThickness: 7 * u, align: "center"}).setOrigin(.5).setAlpha(0);
+    }
+    icon(x, y, s, act, u, th) {
+      const t = this.add.text(x, y, s, {fontFamily: FONT, fontSize: Math.round(13 * u) + "px", fontStyle: "700", color: th.ink, backgroundColor: th.btn, padding: {x: 10 * u, y: 6 * u}}).setOrigin(.5);
+      this.spots.push({x: x - t.width / 2 - 6 * u, y: y - t.height / 2 - 8 * u, w: t.width + 12 * u, h: t.height + 16 * u, act}); return t;
+    }
+    key(x, y, w, h, s, act, u, th) {
+      this.add.graphics().fillStyle(hex(th.btn)).fillRoundedRect(x - w / 2, y - h / 2, w, h, 9 * u).lineStyle(dpr, hex(th.edge)).strokeRoundedRect(x - w / 2, y - h / 2, w, h, 9 * u);
+      this.add.text(x, y, s, {fontFamily: FONT, fontSize: Math.round((s.length > 1 ? 14 : 22) * u) + "px", fontStyle: "700", color: th.ink}).setOrigin(.5);
+      this.spots.push({x: x - w / 2, y: y - h / 2, w, h, act});
+    }
+
+    // 操作。キーも指もここで「動き」に直す。
+    // <js-island> の中のキャンバスは document.elementFromPoint から見えず、Phaserだけだと指の動きを追えないので、直接読む
+    controls() {
+      this.held = {}; this.dir = 0; this.wait = 0;
+      const canvas = game.canvas, off = new AbortController, on = (type, fn) => canvas.addEventListener(type, fn, {signal: off.signal});
+      this.events.once("shutdown", () => off.abort());
+      const KEYS = {ArrowLeft: "left", ArrowRight: "right", ArrowDown: "soft", ArrowUp: "cw", KeyX: "cw", KeyZ: "ccw", Space: "drop", KeyC: "hold", ShiftLeft: "hold", ShiftRight: "hold", KeyP: "pause", Escape: "pause"};
+      on("keydown", e => { const a = KEYS[e.code]; if (!a || !this.scene.isActive()) return; e.preventDefault(); if (!e.repeat) this.press(a); });
+      on("keyup", e => { const a = KEYS[e.code]; if (a) this.release(a); });
+      on("blur", () => { this.held = {}; this.dir = 0; this.halt(); });     // ほかを触ったら止める
+      const fingers = new Map, at = e => { const r = canvas.getBoundingClientRect(); return [(e.clientX - r.left) * dpr, (e.clientY - r.top) * dpr]; };
+      on("pointerdown", e => {
+        if (!this.scene.isActive()) return;
+        const [x, y] = at(e), s = this.spots.find(s => x >= s.x && x <= s.x + s.w && y >= s.y && y <= s.y + s.h);
+        fingers.set(e.pointerId, {act: s?.act, x, y, fromX: x, fromY: y, time: e.timeStamp, touch: e.pointerType !== "mouse"});
+        if (s) this.press(s.act);
+      });
+      on("pointermove", e => {                            // 盤の上: 横になぞると動き、ゆっくり下げると落ちる
+        const f = fingers.get(e.pointerId);
+        if (!f || f.act || !f.touch) return;
+        const [x, y] = at(e), c = this.c * .9;
+        while (Math.abs(x - f.x) >= c) { const d = Math.sign(x - f.x); this.stack.shift(d); f.x += d * c; f.moved = true; }
+        if (e.timeStamp - f.time > 200) while (y - f.y >= c) { this.stack.down(); f.y += c; f.moved = true; }
+      });
+      for (const type of ["pointerup", "pointercancel"]) on(type, e => {
+        const f = fingers.get(e.pointerId);
+        fingers.delete(e.pointerId);
+        if (f?.act) return this.release(f.act);
+        if (!f?.touch || type === "pointercancel" || this.ready > 0) return;
+        const [x, y] = at(e), dx = x - f.fromX, dy = y - f.fromY, quick = e.timeStamp - f.time < 260;
+        if (quick && Math.abs(dy) > this.c * 1.5 && Math.abs(dy) > Math.abs(dx) * 1.4) dy > 0 ? this.stack.drop() : this.stack.hold();   // 下へはじく=落とす 上=取り置き
+        else if (quick && !f.moved) this.stack.rotate(x < this.bx + this.c * 5 ? -1 : 1);                                                  // 軽く触る=回す
+      });
+    }
+    press(a) {
+      if (a === "pause") return this.halt();
+      if (a === "mute") { muted = !muted; this.sound.setText(muted ? "音 切" : "音 入"); return; }
+      this.held[a] = true;
+      if (a === "left" || a === "right") { this.dir = a === "left" ? -1 : 1; this.wait = out.fast ? .12 : .17; if (this.ready <= 0) this.stack.shift(this.dir); return; }
+      if (this.ready > 0) return;
+      if (a === "cw") this.stack.rotate(1); if (a === "ccw") this.stack.rotate(-1);
+      if (a === "drop") this.stack.drop(); if (a === "hold") this.stack.hold(); if (a === "soft") this.soft = 0;
+    }
+    release(a) {
+      this.held[a] = false;
+      if (a === "left" || a === "right") { this.dir = this.held.left ? -1 : this.held.right ? 1 : 0; this.wait = out.fast ? .12 : .17; }
+    }
+    halt() { if (!this.ended && this.scene.isActive()) { this.held = {}; this.dir = 0; this.scene.pause(); this.scene.launch("Pause"); } }
+
+    update(_, ms) {
+      const dt = Math.min(ms, 100) / 1000, s = this.stack;
+      if (this.ready > 0) { if ((this.ready -= dt) <= 0) this.say("はじめ"); }
+      else if (!this.ended) {
+        if (this.dir && (this.wait -= dt) <= 0) while (this.wait <= 0) { this.wait += out.fast ? .02 : .045; if (!s.shift(this.dir)) { this.wait = .02; break; } }
+        if (this.held.soft && (this.soft = (this.soft ?? 0) - dt) <= 0) { this.soft = .035; s.down(); }
+        s.step(dt);
+      }
+      this.show();
+    }
+    show() {
+      const s = this.stack, c = this.c, key = themeKey(), th = theme(), k = c / CELL;
+      const fold = s.full.length ? Math.max(0, s.clearTime / .3) : 1;
+      this.tiles.forEach((t, i) => {
+        const y = Math.floor(i / 10) + 2, v = s.rows[y][i % 10];
+        t.setVisible(v >= 0); if (v < 0) return;
+        const closing = s.full.includes(y); t.setTexture(key + v).setScale(k, closing ? k * fold : k).setAlpha(this.ended && !s.done ? .45 : 1);      // そろった段は紙のようにたたむ
+      });
+      const put = (list, p, tex, tint) => s.cells(p).forEach(([x, y], i) => { const m = list[i].setVisible(y >= 2).setPosition((x + .5) * c, (y - 1.5) * c).setTexture(tex).setScale(k); if (tint !== undefined) m.setTint(tint); });
+      const live = !s.busy; [...this.active, ...this.shadow].forEach(m => m.setVisible(false));
+      if (live) {
+        if (out.ghost) put(this.shadow, s.landing(), "ghost", hex(th.cells[s.piece.kind]));
+        put(this.active, s.piece, key + s.piece.kind); this.active.forEach(m => m.setAlpha(1 - Math.min(.35, s.rest * .7)));
+      }
+      const mini = (list, kind, [x, y], alpha = 1) => list.forEach((m, i) => {
+        m.setVisible(kind >= 0); if (kind < 0) return;
+        const cells = Stack.SHAPES[kind].turns[0], xs = cells.map(v => v[0]), ys = cells.map(v => v[1]), z = this.small;
+        m.setTexture(key + kind).setDisplaySize(z, z).setAlpha(alpha).setPosition(x + (cells[i][0] - (Math.min(...xs) + Math.max(...xs)) / 2) * z, y + (cells[i][1] - (Math.min(...ys) + Math.max(...ys)) / 2) * z);
+      });
+      this.nexts.forEach((l, i) => mini(l, s.queue[i], this.nextAt(i))); mini(this.stock, s.held, this.stockAt, s.canHold ? 1 : .4);
+      const sep = this.tall ? "　" : "\n";
+      if (this.mode === "sprint") { this.main.setText(clock(s.time, true)); this.info.setText(`あと ${Math.max(0, 40 - s.lines)}段`); }
+      else { this.main.setText(s.score.toLocaleString()); this.info.setText([this.mode === "ultra" ? `残り ${clock(Math.ceil(120 - s.time))}` : `${s.lines}段`, `速さ ${s.level}`].join(sep)); }
+    }
+
+    // 決まりのほうから届く知らせに、音と動きを付ける
+    heard(what, info) {
+      if (sounds[what]) sounds[what](info);
+      const c = this.c;
+      if (what === "drop" && !calm && info > 1) this.tweens.add({targets: this.box, y: {from: this.by + c * .16, to: this.by}, duration: 110});
+      if (what === "lock") for (const [x, y] of info) if (y >= 2) { const f = this.add.image((x + .5) * c, (y - 1.5) * c, "flash").setDisplaySize(c, c).setAlpha(.55); this.box.add(f); this.tweens.add({targets: f, alpha: 0, duration: 160, onComplete: () => f.destroy()}); }
+      if (what === "clear") {
+        const {n, twist, again, empty, combo} = info, words = [(twist ? "ひねり" : "") + ["", "一段", "二段", "三段", "四段"][n]];
+        if (again) words.push("続けて大技"); if (combo > 0) words.push(`${combo + 1}連`); if (empty) words.push("すっかり片付いた");
+        if (n > 1 || twist || combo > 0 || empty) this.say(words.join("\n"));
+        for (const y of this.stack.full) for (let x = 0; x < 10; x += calm ? 5 : 1) { this.petals.setParticleTint?.(hex(theme().cells[this.stack.rows[y][x]])); this.petals.emitParticleAt(this.bx + (x + .5) * c, this.by + (y - 1.5) * c, calm ? 1 : 2); }
+      }
+      if (what === "level") this.say(`速さ ${this.stack.level}`);
+      if (what === "over") this.end();
+    }
+    say(s) { this.voice.setText(s).setAlpha(1).setScale(1); this.tweens.killTweensOf(this.voice); this.tweens.add({targets: this.voice, alpha: 0, scale: calm ? 1 : 1.12, delay: 550, duration: 350}); }
+    end() {
+      if (this.ended) return;
+      this.ended = true; const s = this.stack; sounds[s.done ? "done" : "over"]();
+      const result = {mode: this.mode, score: Math.round(s.score), lines: s.lines, ms: Math.round(s.time * 1000), level: s.level, done: s.done ? 1 : 0};
+      host.emit("run:over", result);
+      this.time.delayedCall(1000, () => this.scene.launch("Result", result));
+    }
+  }
+
+  class Pause extends Panel {
+    constructor() { super("Pause"); }
+    layout() {
+      const {width: w, height: h} = this.scale, u = unit(this);
+      this.veil(.96); this.label(w / 2, h / 2 - 80 * u, "ひと休み", 26, theme().main, 800);
+      this.button(w / 2, h / 2 - 20 * u, 200 * u, 50 * u, "続ける", () => { if (modal) return; this.scene.stop(); this.scene.resume("Play"); }, true);
+      this.button(w / 2, h / 2 + 40 * u, 200 * u, 44 * u, "やめて戻る", () => { this.scene.stop("Play"); this.scene.start("Title"); });
+      this.button(w / 2, h / 2 + 96 * u, 200 * u, 44 * u, muted ? "音を出す" : "音を消す", () => { muted = !muted; game.scene.getScene("Play").build(); game.events.emit("outside"); });
+    }
+  }
+  class Result extends Panel {
+    constructor() { super("Result"); this.wait = 600; }     // 落とすキーの連打で、うっかり始めないように
+    layout(th) {
+      const {width: w, height: h} = this.scale, u = unit(this), r = this.info, y = h / 2, fast = r.mode === "sprint";
+      this.veil(.9);
+      this.label(w / 2, y - 130 * u, r.done ? "お見事" : "ここまで", 32, th.main, 800);
+      this.label(w / 2, y - 82 * u, fast && r.done ? clock(r.ms / 1000, true) : fast ? `${r.lines}段` : `${r.score.toLocaleString()}点`, 26, th.ink, 800);
+      this.label(w / 2, y - 50 * u, [fast ? "40段そろえると記録になる" : `${r.lines}段　速さ ${r.level}`, out.best && `最高 ${out.best}`].filter((s, i) => s && !(fast && r.done && !i)).join("　"), 14, th.sub);
+      this.button(w / 2, y, 200 * u, 50 * u, "もう一度", () => begin(this), true);
+      this.button(w / 2, y + 56 * u, 200 * u, 44 * u, "戻る", () => { this.scene.stop("Play"); this.scene.start("Title"); });
+    }
+  }
+
+  // ---- 起動 --------------------------------------------------------------------
+  const [w, h] = size();
+  game = new Phaser.Game({
+    type: Phaser.AUTO, parent: root, width: w, height: h, backgroundColor: theme().bg, banner: false,
+    scale: {mode: Phaser.Scale.NONE, zoom: 1 / dpr}, audio: {noAudio: true},
+    input: {windowEvents: false, keyboard: {target: root}},     // キーは、ゲームを触っているときだけ受け取る
+    scene: [Boot, Title, Play, Pause, Result],
+  });
+  root.phaser = game;                                     // 開発者ツールから触れるように
+  let modal = false;
+  host.use("modal", false, v => { modal = v; if (v) game.scene.getScene("Play")?.halt?.(); });      // 前にダイアログが開いたら止める
+  game.events.once("ready", () => {
+    const c = game.canvas;
+    c.tabIndex = 0; c.style.cssText += ";display:block;outline:none;touch-action:none"; c.setAttribute("aria-label", "千代つみ。矢印キーで選び、Enterで決める");
+    c.addEventListener("pointerdown", () => c.focus({preventScroll: true}));
+    new ResizeObserver(() => { const [w, h] = size(); if (w !== game.scale.width || h !== game.scale.height) game.scale.resize(w, h); }).observe(root);
+  });
+});
+</script>
+</head>
+<body>
+<main>
+<js-island id="game" aria-label="千代つみ"></js-island>
+
+<!-- 通信は全部ここから。ゲームのことは run:over と menu:open しか知らない -->
+<div hidden hx-post="run.php" hx-trigger="run:over from:#game" hx-target="#board"
+  hx-vals="js:{mode: ctx.sourceEvent.detail.mode, score: ctx.sourceEvent.detail.score, lines: ctx.sourceEvent.detail.lines, ms: ctx.sourceEvent.detail.ms, level: ctx.sourceEvent.detail.level, done: ctx.sourceEvent.detail.done}"></div>
+
+<section>
+  <h2>遊び方</h2>
+  <div id="modes" class="list"><p><small>読み込み中…</small></p></div>
+</section>
+<section>
+  <h2>記録</h2>
+  <div id="board" hx-get="home.php" hx-trigger="load"><p><small>読み込み中…</small></p></div>
+</section>
+</main>
+
+<dialog id="menuDialog" aria-labelledby="menuTitle" hx-on="menu:open from:body -> this.showModal()">
+  <h2 id="menuTitle">着せ替えと設定</h2>
+  <div id="menu"></div>
+  <form method="dialog"><button>閉じる</button></form>
+</dialog>
+
+<!-- ここからPHP -->
+<script type="text/x-php" data-file="home.php">
+<?php
+require 'lib.php';
+respond(board(get('mode')));
+</script>
+
+<script type="text/x-php" data-file="run.php">
+<?php
+// 結果を記録する。届いた値は信用せず、ありえる範囲に収める
+require 'lib.php';
+if ($_SERVER['REQUEST_METHOD'] !== 'POST') { http_response_code(405); exit; }
+
+$in = fn(string $k, int $max): int => max(0, min($max, (int)($_POST[$k] ?? 0)));
+$mode = isset(MODES[$_POST['mode'] ?? '']) ? $_POST['mode'] : 'marathon';
+$lines = $in('lines', $mode === 'sprint' ? 43 : 153);
+$ms = $in('ms', 24 * 3600 * 1000);
+$score = min($in('score', 9999999), 5000 + $lines * 60000);
+$done = $in('done', 1) && ($mode !== 'sprint' || ($lines >= 40 && $ms >= 8000)) ? 1 : 0;
+
+$before = best($mode);
+db()->prepare('INSERT INTO runs (mode, score, lines, ms, level, done, played_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+    ->execute([$mode, $score, $lines, $ms, max(1, $in('level', 15)), $done, date('Y-m-d H:i')]);
+respond(board($mode, $before !== '' && best($mode) !== $before ? '最高記録を更新した' : ''));
+</script>
+
+<script type="text/x-php" data-file="set.php">
+<?php
+// 遊び方・着せ替え・設定の切り替え
+require 'lib.php';
+$name = $_POST['name'] ?? ''; $value = $_POST['value'] ?? '';
+$ok = $_SERVER['REQUEST_METHOD'] === 'POST' && match ($name) {
+    'mode' => isset(MODES[$value]),
+    'theme' => isset(THEMES[$value]) && total() >= THEMES[$value][1],
+    'ghost', 'fast' => in_array($value, ['0', '1'], true),
+    default => false,
+};
+if (!$ok) { http_response_code(400); exit; }
+set($name, $value);
+respond(board(get('mode')));
+</script>
+
+<script type="text/x-php" data-file="lib.php">
+<?php
+// 持ち主はPHP。画面にもゲームにも、結果だけを渡す
+require 'db.php';
+
+const MODES = ['marathon' => 'じっくり', 'sprint' => '四十段', 'ultra' => '二分'];
+const THEMES = ['haru' => ['春霞', 0], 'ai' => ['藍染', 40], 'yoru' => ['夜桜', 120]];      // 名前、使えるようになる通算の段数
+const FIRST = ['mode' => 'marathon', 'theme' => 'haru', 'ghost' => '1', 'fast' => '0'];
+
+function get(string $name): string {
+    $st = db()->prepare('SELECT value FROM state WHERE name = ?');
+    $st->execute([$name]);
+    $v = $st->fetchColumn();
+    return $v === false ? FIRST[$name] : $v;
+}
+function set(string $name, string $value): void {
+    db()->prepare('DELETE FROM state WHERE name = ?')->execute([$name]);
+    db()->prepare('INSERT INTO state (name, value) VALUES (?, ?)')->execute([$name, $value]);
+}
+function total(): int { return (int)db()->query('SELECT SUM(lines) FROM runs')->fetchColumn(); }
+function top(string $mode, int $n): array {              // 四十段は速い順、ほかは点の高い順
+    $st = db()->prepare('SELECT * FROM runs WHERE mode = ? ' . ($mode === 'sprint' ? 'AND done = 1 ORDER BY ms' : 'ORDER BY score DESC') . ", id LIMIT $n");
+    $st->execute([$mode]);
+    return $st->fetchAll(PDO::FETCH_ASSOC);
+}
+function show(array $r): string {
+    return $r['mode'] === 'sprint' ? sprintf('%d:%05.2f', intdiv($r['ms'], 60000), $r['ms'] % 60000 / 1000) : number_format($r['score']) . '点';
+}
+function best(string $mode): string { $r = top($mode, 1); return $r ? show($r[0]) : ''; }
+
+function respond(string $body): void {
+    $mode = get('mode');
+    header('HX-Trigger: ' . json_encode(['island:props' => ['target' => '#game', 'mode' => $mode, 'theme' => get('theme'),
+        'ghost' => get('ghost') === '1', 'fast' => get('fast') === '1', 'best' => best($mode)]]));
+    echo $body, modes($mode), menu();
+}
+// 押すと set.php へ送るボタン
+function choice(string $name, string $value, string $label, string $note, bool $on, bool $locked = false): string {
+    return sprintf('<button id="%s" hx-post="set.php" hx-target="#board" hx-vals=\'{"name": "%s", "value": "%s"}\' aria-pressed="%s"%s><b>%s</b><small>%s</small></button>',
+        in_array($value, ['0', '1'], true) ? $name : "$name-$value", $name, $value, $on ? 'true' : 'false', $locked ? ' disabled' : '', $label, $note);
+}
+function modes(string $now): string {
+    $html = '';
+    foreach (MODES as $k => $name) $html .= choice('mode', $k, $name, best($k) ? '最高 ' . best($k) : 'まだ遊んでいない', $k === $now);
+    return '<div id="modes" hx-swap-oob="innerMorph">' . $html . '</div>';
+}
+function menu(): string {
+    $total = total(); $themes = '';
+    foreach (THEMES as $k => [$name, $need]) $themes .= choice('theme', $k, $name, $total >= $need ? '使える' : "通算{$need}段で使える（いま{$total}段）", get('theme') === $k, $total < $need);
+    $ghost = get('ghost') === '1'; $fast = get('fast') === '1';
+    return '<div id="menu" hx-swap-oob="innerMorph"><h3>着せ替え</h3><div class="list">' . $themes . '</div><h3>設定</h3><div class="list">'
+        . choice('ghost', $ghost ? '0' : '1', '落ちる先の影', $ghost ? '出す' : '出さない', $ghost)
+        . choice('fast', $fast ? '0' : '1', '横移動を速くする', $fast ? '速い' : 'ふつう', $fast) . '</div></div>';
+}
+function board(string $mode, string $message = ''): string {
+    $rows = top($mode, 5);
+    $html = '<p>' . ($message ? "<b role=\"status\">$message</b>　" : '') . '<small>' . MODES[$mode] . '</small></p>';
+    if (!$rows) return $html . '<p><small>まだ記録はありません</small></p>';
+    foreach ($rows as $r) $items[] = '<li><b>' . show($r) . "</b><small>{$r['lines']}段　{$r['played_at']}</small></li>";
+    return $html . '<ol>' . implode('', $items) . '</ol>';
+}
+</script>
+
+<script type="text/x-php" data-file="db.php">
+<?php
+function db(): PDO {
+    static $db;
+    if ($db) return $db;
+    $db = new PDO('sqlite:' . __DIR__ . '/data/chiyotsumi.db');
+    $db->exec(<<<'SQL'
+        CREATE TABLE IF NOT EXISTS state (name VARCHAR(50) PRIMARY KEY, value VARCHAR(50) NOT NULL);
+        CREATE TABLE IF NOT EXISTS runs (
+            id INTEGER PRIMARY KEY,
+            mode VARCHAR(20) NOT NULL,
+            score INTEGER NOT NULL,
+            lines INTEGER NOT NULL,
+            ms INTEGER NOT NULL,
+            level INTEGER NOT NULL,
+            done INTEGER NOT NULL,
+            played_at VARCHAR(19) NOT NULL
+        );
+    SQL);
+    return $db;
+}
+</script>
+
+<script crossorigin src="https://uniras.github.io/in_browser_php/php-htmx.js" data-app="chiyotsumi"></script>
+<script crossorigin src="https://unpkg.com/htmx.org@4"></script>
+</body>
+</html>

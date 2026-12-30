@@ -48,6 +48,7 @@ HTMLの中に書いたPHPを、ブラウザの中で動かします。サーバ�
 - `memo.html` SQLiteのメモ
 - `game.html` 丸をたたくゲーム（Canvasをそのまま使用）
 - `himori.html` 『灯守り』。Phaser 4の見下ろし型アクション。戦いはPhaser、火種・強化・行き先・記録はPHP
+- `chiyotsumi.html` 『千代つみ』。Phaser 4の落ち物パズル。決まりは `Stack` クラスだけで書き、遊び方・着せ替え・設定・記録はPHP
 
 ## js-island.js（なくても動きます）
 
