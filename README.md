@@ -29,6 +29,7 @@ HTMLの中に書いたPHPを、ブラウザの中で動かします。サーバ�
 - SQLite（PDO）と mbstring が使えます。DBは `new PDO('sqlite:' . __DIR__ . '/data/app.db')` のように開きます。
 - PHPが書いたファイルはブラウザに保存され、次に開いたときも残ります（OPFS → IndexedDB → localStorage → メモリの順に、使えるものを使用）。
 - 保存データはページのURLごとに別です。プレビューのURLが毎回変わるサービスでは `<script src="…/php-htmx.js" data-app="memo">` と名前を付けると、同じドメインの間は引き継がれます。
+- `data-file` が見つからない `.php` への通信に開発サーバーが `index.html` を返してきた場合は、404として扱います（ページの入れ子を防ぐため）。
 - PHPのエラーは開発者ツールのコンソールに出ます。
 - JSからは `phpFetch("hello.php")`、`phpHtmx.export()`（保存データを取り出す）、`phpHtmx.reset()`（消して読み込み直す）が使えます。
 
