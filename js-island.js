@@ -44,7 +44,10 @@
   window.island = (selector, setup) => {
     if (!setup) [selector, setup] = [null, selector];
     const own = document.currentScript?.closest("js-island");
-    if (own && !selector) return own.run(setup);
+    if (own && !selector) {
+      customElements.upgrade(own);      // htmxなどが差し込む途中だと、まだただのタグのことがある
+      return own.run(setup);
+    }
     const place = () => {
       const free = [...document.querySelectorAll(selector ?? "js-island:not([src])")].filter(el => !el.running);
       if (free.length) return (selector ? free : free.slice(0, 1)).forEach(el => el.run(setup));

@@ -4,7 +4,10 @@
 //   <button hx-get="hello.php">押す</button>
 // data-file に書いた名前宛ての htmx 4 の通信だけを引き受け、それ以外はそのまま通す。
 (() => {
-  const me = document.currentScript, TIMEOUT = 30000;
+  // type="module" や import で読まれると currentScript が無いので、タグを探す
+  const me = document.currentScript ?? document.querySelector('script[src*="php-htmx.js"]') ?? document.createElement("script");
+  if (window.phpHtmx) return;
+  const TIMEOUT = 30000;
   const RAW = window.fetch.bind(window);
   const emit = (name, detail) => document.dispatchEvent(new CustomEvent(name, {detail}));
 
@@ -127,12 +130,12 @@
   }
   function localWorker() {                        // Workerが禁止された環境用
     const w = {terminate() { w.onmessage = () => {}; }, postMessage: d => { run(d); }};
-    const run = engine(data => w.onmessage({data}));
+    const run = engine(data => w.onmessage({data}), u => import(/* @vite-ignore */ u));
     return w;
   }
 
   // ---- PHPを動かす側（ふだんはWorkerの中。1リクエスト = PHPの1実行） ----
-  function engine(post) {
+  function engine(post, load) {
     let php, out = [], err = [], given = {};   // given: ページから渡されたソース（保存対象外）
     const ROOT = "/project", dec = new TextDecoder();
     const text = a => dec.decode(new Uint8Array(a));
@@ -196,7 +199,7 @@
       try {
         if (data.type === "boot") {
           globalThis.window ??= globalThis; globalThis.document ??= {};   // 本体はWorkerの外で動く前提で作られている
-          const {default: PHP} = await import(data.main);
+          const {default: PHP} = await load(data.main);
           php = await PHP({
             shared: {}, onRefresh: new Set, ENV: {},
             locateFile: name => data.libs[name.split("/").pop()] ?? (name.endsWith(".so") ? "data:," : undefined),   // 使わない拡張は空にする。undefined なら本体と同じ場所から
@@ -241,7 +244,7 @@
       const start = () => {
         let up = false;
         const fallback = () => { useWorker = false; start(); };
-        try { worker = useWorker ? new Worker(URL.createObjectURL(new Blob([`onmessage = (run => e => run(e.data))((${engine})(d => postMessage(d)))`], {type: "text/javascript"}))) : localWorker(); }
+        try { worker = useWorker ? new Worker(URL.createObjectURL(new Blob([`onmessage = (run => e => run(e.data))((${engine})(d => postMessage(d), u => import(u)))`], {type: "text/javascript"}))) : localWorker(); }
         catch (e) { return useWorker ? fallback() : ng(e); }
         worker.onerror = () => { if (!up) { worker.terminate(); fallback(); } };
         worker.onmessage = ({data}) => {
@@ -311,11 +314,21 @@
     return new Response([204, 205, 304].includes(res.status) ? null : res.body, {status: res.status, headers: h});
   }
 
+  // 開発サーバーには、無いファイルの代わりに index.html を返すものがある（Viteなど）。
+  // そのまま差し込むとページの中にページが入れ子になり続けるので、404 として扱う
+  async function passThrough(url, init) {
+    const res = await RAW(url, init);
+    if (!/\.php([?#]|$)/i.test(url) || !(res.headers.get("content-type") ?? "").includes("html")) return res;
+    if (!/<script[^>]+text\/x-php/i.test(await res.clone().text())) return res;
+    console.error(`PHP: data-file="${String(url).split(/[?#]/)[0]}" の <script> が見つかりません`);
+    return new Response("見つかりません", {status: 404});
+  }
+
   // PHPは1つしかないので順番に処理し、それ以外はそのまま通す
   window.phpFetch = (url, init = {}) => {
     let path = null;
     try { path = toPath(new URL(url, document.baseURI)); } catch {}
-    if (!path) return RAW(url, init);
+    if (!path) return passThrough(url, init);
     const p = queue.then(() => { init.signal?.throwIfAborted(); return handle(url, init, 0); })
       .then(r => { init.signal?.throwIfAborted(); return r; });
     queue = p.catch(e => { if (e?.name !== "AbortError") console.error(e); });
