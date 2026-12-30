@@ -12,7 +12,7 @@ HTMLの中に書いたPHPを、ブラウザの中で動かします。サーバ�
 こんにちは、<?= htmlspecialchars($_POST['name']) ?>さん
 </script>
 
-<script src="https://（自分の名前）.github.io/php-htmx.js"></script>
+<script src="https://uniras.github.io/in_browser_php/php-htmx.js"></script>
 <script src="https://unpkg.com/htmx.org@4"></script>
 ```
 
