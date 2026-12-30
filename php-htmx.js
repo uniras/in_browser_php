@@ -1,5 +1,5 @@
 // php-htmx: HTMLの中に書いたPHPを、ブラウザの中で動かす
-//   <script src="https://（自分の名前）.github.io/php-htmx.js"></script>
+//   <script crossorigin src="https://uniras.github.io/in_browser_php/php-htmx.js"></script>
 //   <script type="text/x-php" data-file="hello.php"><?= "こんにちは" ?></script>
 //   <button hx-get="hello.php">押す</button>
 // data-file に書いた名前宛ての htmx 4 の通信だけを引き受け、それ以外はそのまま通す。

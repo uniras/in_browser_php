@@ -12,8 +12,8 @@ HTMLの中に書いたPHPを、ブラウザの中で動かします。サーバ�
 こんにちは、<?= htmlspecialchars($_POST['name']) ?>さん
 </script>
 
-<script src="https://uniras.github.io/in_browser_php/php-htmx.js"></script>
-<script src="https://unpkg.com/htmx.org@4"></script>
+<script crossorigin src="https://uniras.github.io/in_browser_php/php-htmx.js"></script>
+<script crossorigin src="https://unpkg.com/htmx.org@4"></script>
 ```
 
 ## 置き方
@@ -24,11 +24,12 @@ HTMLの中に書いたPHPを、ブラウザの中で動かします。サーバ�
 ## 書き方
 
 - `data-file` の名前がそのまま `hx-get` / `hx-post` などの宛先になります。書いていない名前宛ての通信は普通に外へ出ます。
+- `<script>` の `crossorigin` は付けたままにしてください。StackBlitzのように制限の厳しい環境では、これがないと読み込みが止められます。
 - `data-file` 同士は `require 'db.php';` で読み込めます。
 - PHPの中で `</script>` を出力したいときは `<\/script>` と書きます。
 - SQLite（PDO）と mbstring が使えます。DBは `new PDO('sqlite:' . __DIR__ . '/data/app.db')` のように開きます。
 - PHPが書いたファイルはブラウザに保存され、次に開いたときも残ります（OPFS → IndexedDB → localStorage → メモリの順に、使えるものを使用）。
-- 保存データはページのURLごとに別です。プレビューのURLが毎回変わるサービスでは `<script src="…/php-htmx.js" data-app="memo">` と名前を付けると、同じドメインの間は引き継がれます。
+- 保存データはページのURLごとに別です。プレビューのURLが毎回変わるサービスでは `<script crossorigin src="…/php-htmx.js" data-app="memo">` と名前を付けると、同じドメインの間は引き継がれます。
 - `data-file` が見つからない `.php` への通信に開発サーバーが `index.html` を返してきた場合は、404として扱います（ページの入れ子を防ぐため）。
 - PHPのエラーは開発者ツールのコンソールに出ます。
 - JSからは `phpFetch("hello.php")`、`phpHtmx.export()`（保存データを取り出す）、`phpHtmx.reset()`（消して読み込み直す）が使えます。
@@ -45,4 +46,4 @@ HTMLの中に書いたPHPを、ブラウザの中で動かします。サーバ�
 ## PHP本体について
 
 最初の通信のときに、[php-wasm](https://github.com/seanmorris/php-wasm) をjsDelivrから読み込みます。
-`php-wasm@0` の最新版を自動で使います。PHPは8.5で、`<script src="…/php-htmx.js" data-php="8.4">` のように変えられます。
+`php-wasm@0` の最新版を自動で使います。PHPは8.5で、`<script crossorigin src="…/php-htmx.js" data-php="8.4">` のように変えられます。

@@ -16,6 +16,6 @@ $name = $_POST['name'] ?? '';
 こんにちは、<b><?= htmlspecialchars($name) ?></b>さん（<?= mb_strlen($name) ?>文字）。PHP <?= PHP_VERSION ?> です。
 </script>
 
-<script src="../php-htmx.js"></script>
-<script src="https://unpkg.com/htmx.org@4"></script>
+<script crossorigin src="https://uniras.github.io/in_browser_php/php-htmx.js"></script>
+<script crossorigin src="https://unpkg.com/htmx.org@4"></script>
 </html>
