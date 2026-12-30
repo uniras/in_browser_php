@@ -117,10 +117,11 @@ island("#game", (root, host) => {
 </main>
 <!-- ゲームからの gacha:open でも、上のボタンでも開く -->
 <dialog id="gachaDialog" aria-labelledby="gachaTitle"
-  hx-on="gacha:open from:body -> this.showModal(); click from:#openGacha -> this.showModal(); close -> this.querySelector('#gacha').textContent = ''">
+  hx-on="gacha:open from:body -> this.showModal(); click from:#openGacha -> this.showModal()">
   <h2 id="gachaTitle">ガチャ</h2>
   <p>1回5枚。当たると丸が大きくなります</p>
-  <p id="gacha" role="status"></p>
+  <!-- 開くときに自分で中身を消す。消したい要素が増えたら、同じ hx-on をその要素に書く -->
+  <p id="gacha" role="status" hx-on="beforetoggle[newState=='open'] from:#gachaDialog -> this.textContent = ''"></p>
   <form method="dialog">
     <button type="button" hx-post="gacha.php" hx-target="#gacha">5枚で引く</button>
     <button class="plain">閉じる</button>
