@@ -1,0 +1,43 @@
+# php-htmx
+
+HTMLの中に書いたPHPを、ブラウザの中で動かします。サーバーは要りません。
+
+```html
+<form hx-post="hello.php" hx-target="#out">
+  <input name="name" value="世界"> <button>送信</button>
+</form>
+<p id="out"></p>
+
+<script type="text/x-php" data-file="hello.php">
+こんにちは、<?= htmlspecialchars($_POST['name']) ?>さん
+</script>
+
+<script src="https://（自分の名前）.github.io/php-htmx.js"></script>
+<script src="https://unpkg.com/htmx.org@4"></script>
+```
+
+## 置き方
+
+必要なのは `php-htmx.js` の1ファイルだけです。GitHub Pagesなど、ブラウザから読める場所に置いてください。
+`example/` の見本は、このフォルダのままHTMLを直接開いても動きます。
+
+## 書き方
+
+- `data-file` の名前がそのまま `hx-get` / `hx-post` などの宛先になります。書いていない名前宛ての通信は普通に外へ出ます。
+- `data-file` 同士は `require 'db.php';` で読み込めます。
+- PHPの中で `</script>` を出力したいときは `<\/script>` と書きます。
+- SQLite（PDO）と mbstring が使えます。DBは `new PDO('sqlite:' . __DIR__ . '/data/app.db')` のように開きます。
+- PHPが書いたファイルはブラウザに保存され、次に開いたときも残ります（OPFS → IndexedDB → localStorage → メモリの順に、使えるものを使用）。
+- 保存データはページのURLごとに別です。プレビューのURLが毎回変わるサービスでは `<script src="…/php-htmx.js" data-app="memo">` と名前を付けると、同じドメインの間は引き継がれます。
+- PHPのエラーは開発者ツールのコンソールに出ます。
+- JSからは `phpFetch("hello.php")`、`phpHtmx.export()`（保存データを取り出す）、`phpHtmx.reset()`（消して読み込み直す）が使えます。
+
+## できないこと
+
+- ファイルのアップロード、セッション、PHPから外部への通信
+- ソースを隠すこと。PHPもデータも見ている人の手元にあるので、パスワードなどは書かないでください。
+
+## PHP本体について
+
+最初の通信のときに、[php-wasm](https://github.com/seanmorris/php-wasm) をjsDelivrから読み込みます。
+`php-wasm@0` の最新版を自動で使います。PHPは8.5で、`<script src="…/php-htmx.js" data-php="8.4">` のように変えられます。

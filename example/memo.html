@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>作業メモ</title>
+<style>
+:root { color-scheme: light dark; --bg: light-dark(#f6f7f9, #16181d); --panel: light-dark(#fff, #1f2229); --ink: light-dark(#1d2129, #e6e8ec); --sub: light-dark(#5b6472, #a0a8b5); --line: light-dark(#cfd4dc, #3a404b); --accent: light-dark(#4f5b93, #99a5e0); --on: light-dark(#fff, #14161b); --err: light-dark(#b3261e, #ff9d94) }
+* { box-sizing: border-box }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.6 system-ui, sans-serif }
+main { max-width: 640px; margin: auto; padding: 24px 16px }
+h1 { font-size: 1.4rem; margin: 0 0 12px }
+#count { font-size: 1rem; font-weight: 400; color: var(--sub) }
+form#add { display: flex; gap: 8px }
+input { flex: 1; min-width: 0; width: 100%; font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 8px 12px }
+button { font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 7px 14px; cursor: pointer; white-space: nowrap }
+#add button { background: var(--accent); border-color: var(--accent); color: var(--on) }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
+.sub { color: var(--sub); font-size: .9rem; margin: 6px 0 }
+#error { color: var(--err); margin-left: 8px }
+.timer { display: flex; align-items: center; justify-content: space-between; margin: 16px 0; padding: 12px 0; border-block: 1px solid var(--line) }
+#clock { font-size: 1.3rem; font-variant-numeric: tabular-nums }
+#list ul { list-style: none; margin: 8px 0; padding: 0 }
+#list li { display: flex; gap: 12px; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--line) }
+#list li > span { flex: 1; min-width: 0; overflow-wrap: anywhere }
+#list time { display: block; color: var(--sub); font-size: .85rem }
+</style>
+</head>
+<body>
+<main>
+<h1>作業メモ <span id="count"></span></h1>
+
+<!-- バックエンドが絡む部分: 通信は全部 hx-* に書く -->
+<form id="add" hx-post="memos.php" hx-target="#list">
+  <input name="body" id="body" maxlength="200" placeholder="メモを書く" aria-label="メモ" aria-describedby="chars error" autocomplete="off">
+  <button>追加</button>
+</form>
+<p class="sub"><span id="chars">0 / 200</span> <span id="error" role="alert"></span></p>
+
+<!-- 共有の値: JSからもPHPからも更新でき、もう片方に伝わる。中身は表示されない -->
+<div id="shared" hx-post="state.php" hx-trigger="change" hx-include="#shared input" hx-swap="none" hx-sync="this:replace">
+  <input type="hidden" id="goal" name="goal" hx-get="state.php" hx-trigger="load" hx-swap="none">
+</div>
+<section class="timer" aria-label="目標">
+  <output id="goalView">目標 …</output>
+  <span><button type="button" id="less" aria-label="目標を減らす">−</button> <button type="button" id="more" aria-label="目標を増やす">＋</button></span>
+</section>
+
+<!-- 画面だけの部分: app.js の担当。通信はしない -->
+<section class="timer" aria-label="作業タイマー">
+  <output id="clock">0.0 秒</output>
+  <button type="button" id="toggle">計測開始</button>
+</section>
+
+<!-- 窓口: app.js が投げた timer:done イベントを受けて htmx が送信する -->
+<div hx-post="memos.php" hx-trigger="timer:done from:body" hx-vals="js:{seconds: ctx.sourceEvent.detail.seconds}" hx-target="#list"></div>
+
+<input type="search" name="q" id="q" placeholder="検索" aria-label="検索"
+  hx-get="memos.php" hx-trigger="input changed delay:200ms" hx-target="#list">
+<div id="list" hx-get="memos.php" hx-trigger="load">読み込み中…</div>
+
+<p class="sub" id="backend"></p>
+</main>
+
+<!-- ここからPHP。data-file の名前が、上の hx-post や hx-get の宛先になる -->
+<script type="text/x-php" data-file="memos.php">
+<?php
+// 一覧の断片を返す。GET=一覧/検索、POST=追加、DELETE=削除
+require 'db.php';
+require 'shared.php';
+
+$events = [];
+switch ($_SERVER['REQUEST_METHOD']) {
+    case 'POST':
+        $body = isset($_POST['seconds'])
+            ? '作業 ' . number_format((float)$_POST['seconds'], 1) . ' 秒'
+            : trim($_POST['body'] ?? '');
+        if ($body === '') {
+            http_response_code(422);
+            header('HX-Retarget: #error');
+            exit('何か書いてください');
+        }
+        db()->prepare('INSERT INTO memos (body, created_at) VALUES (?, ?)')->execute([$body, date('Y-m-d H:i:s')]);
+        $events['memo:added'] = ['target' => 'body'];
+        break;
+    case 'DELETE':
+        db()->prepare('DELETE FROM memos WHERE id = ?')->execute([$_GET['id'] ?? 0]);
+        break;
+}
+
+$q = trim($_GET['q'] ?? '');
+$st = db()->prepare("SELECT * FROM memos WHERE body LIKE ? ESCAPE '!' ORDER BY id DESC");
+$st->execute(['%' . strtr($q, ['!' => '!!', '%' => '!%', '_' => '!_']) . '%']);
+$memos = $st->fetchAll(PDO::FETCH_ASSOC);
+
+$total = (int)db()->query('SELECT count(*) FROM memos')->fetchColumn();
+$events['memo:count'] = ['target' => 'body', 'total' => $total];
+header('HX-Trigger: ' . json_encode($events));
+
+if ($total > (int)state_get('goal')) {      // PHP側の都合で共有の値を変える例
+    state_set('goal', (string)$total);
+    echo state_input('goal');               // 変えたらこの1行を添えるだけで画面に伝わる
+}
+?>
+<?php if (!$memos): ?>
+<p class="sub"><?= $q === '' ? 'まだメモはありません' : '見つかりませんでした' ?></p>
+<?php else: ?>
+<ul>
+<?php foreach ($memos as $m): ?>
+  <li>
+    <span><?= htmlspecialchars($m['body']) ?><time><?= $m['created_at'] ?></time></span>
+    <button hx-delete="memos.php?id=<?= $m['id'] ?>" hx-include="#q" hx-target="#list" aria-label="「<?= htmlspecialchars($m['body']) ?>」を削除">削除</button>
+  </li>
+<?php endforeach ?>
+</ul>
+<?php endif ?>
+</script>
+
+<script type="text/x-php" data-file="state.php">
+<?php
+require 'db.php';
+require 'shared.php';
+
+if (isset($_POST['goal'])) {
+    state_set('goal', (string)max(1, min(999, (int)$_POST['goal'])));   // 最終的な値はPHPが決める
+}
+foreach (STATE as $name => $_) echo state_input($name);
+</script>
+
+<script type="text/x-php" data-file="shared.php">
+<?php
+const STATE = ['goal' => '3'];      // 共有する値の名前と初期値。ここにない名前は受け付けない
+
+function state_get(string $name): string {
+    $st = db()->prepare('SELECT value FROM state WHERE name = ?');
+    $st->execute([$name]);
+    $v = $st->fetchColumn();
+    return $v === false ? STATE[$name] : $v;
+}
+function state_set(string $name, string $value): void {
+    db()->prepare('DELETE FROM state WHERE name = ?')->execute([$name]);
+    db()->prepare('INSERT INTO state (name, value) VALUES (?, ?)')->execute([$name, $value]);
+}
+// 画面にある同じidの hidden と入れ替わる（hx-swap-oob）
+function state_input(string $name): string {
+    return sprintf('<input type="hidden" id="%1$s" name="%1$s" value="%2$s" hx-swap-oob="true">', $name, htmlspecialchars(state_get($name)));
+}
+</script>
+
+<script type="text/x-php" data-file="db.php">
+<?php
+// どのファイルからも require する。保存先はブラウザの中
+function db(): PDO {
+    static $db;
+    if ($db) return $db;
+    $dsn = getenv('DB_DSN') ?: 'sqlite:' . __DIR__ . '/data/app.db';
+    $db = new PDO($dsn, getenv('DB_USER') ?: null, getenv('DB_PASS') ?: null);
+    $db->exec(<<<'SQL'
+        CREATE TABLE IF NOT EXISTS memos (
+            id INTEGER PRIMARY KEY,
+            body VARCHAR(200) NOT NULL,
+            created_at VARCHAR(19) NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS state (
+            name VARCHAR(50) PRIMARY KEY,
+            value VARCHAR(200) NOT NULL
+        );
+    SQL);
+    return $db;
+}
+</script>
+
+<script src="../php-htmx.js"></script>
+<script src="https://unpkg.com/htmx.org@4"></script>
+<script>
+// 共有の値: #shared の中の hidden が唯一の置き場所
+window.shared = {
+  get: id => document.getElementById(id).value,
+  set(id, value) {                                    // JS → PHP（change を受けて #shared の hx-post が送る）
+    const el = document.getElementById(id);
+    el.value = value;
+    el.dispatchEvent(new Event("change", {bubbles: true}));
+  },
+  watch(id, fn) {
+    document.addEventListener("change", e => { if (e.target.id === id) fn(e.target.value); });  // JSが変えた
+    htmx.onLoad(el => { if (el.id === id && el.hasAttribute("value")) fn(el.value); });         // PHPが差し替えた
+  },
+};
+</script>
+<script>
+// フロントエンドだけの動き。fetch も URL もここには書かない。
+//   画面 → バックエンド: イベントを投げる（受けるのは 上の hx-trigger）
+//   バックエンド → 画面: HX-Trigger ヘッダーがイベントになって届く
+const $ = id => document.getElementById(id);
+
+// 文字数カウンタ
+const countChars = () => { $("chars").textContent = `${$("body").value.length} / 200`; };
+$("body").addEventListener("input", () => { countChars(); $("error").textContent = ""; });
+
+// 作業タイマー
+let startedAt = 0, frame = 0;
+const seconds = () => (performance.now() - startedAt) / 1000;
+function tick() {
+  $("clock").textContent = `${seconds().toFixed(1)} 秒`;
+  frame = requestAnimationFrame(tick);
+}
+$("toggle").addEventListener("click", () => {
+  if (!startedAt) {
+    startedAt = performance.now();
+    $("toggle").textContent = "止めて記録";
+    tick();
+    return;
+  }
+  cancelAnimationFrame(frame);
+  const detail = {seconds: seconds().toFixed(1)};
+  startedAt = 0;
+  $("toggle").textContent = "計測開始";
+  document.body.dispatchEvent(new CustomEvent("timer:done", {detail}));
+});
+
+// 目標件数（共有の値）: 自分で変えても、PHPが変えても、watch に届く
+shared.watch("goal", v => { $("goalView").textContent = `目標 ${v}件`; });
+$("more").addEventListener("click", () => shared.set("goal", Number(shared.get("goal")) + 1));
+$("less").addEventListener("click", () => shared.set("goal", Math.max(1, Number(shared.get("goal")) - 1)));
+
+// PHPが HX-Trigger で知らせてきたら画面を合わせる
+document.addEventListener("memo:count", e => { $("count").textContent = `${e.detail.total}件`; });
+document.addEventListener("memo:added", () => { $("add").reset(); $("q").value = ""; countChars(); $("error").textContent = ""; });
+
+// どこで動いているかの表示（ブラウザ内PHPのときだけ届く）
+document.addEventListener("backend:ready", e => {
+  $("backend").textContent = `ブラウザ内のPHP ${e.detail.php}／保存先: ${e.detail.store}` + (e.detail.volatile ? "（リロードすると消えます）" : "");
+});
+</script>
+</body>
+</html>
