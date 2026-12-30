@@ -12,13 +12,13 @@ HTMLの中に書いたPHPを、ブラウザの中で動かします。サーバ�
 こんにちは、<?= htmlspecialchars($_POST['name']) ?>さん
 </script>
 
-<script src="https://uniras.github.io/in_browser_php/php-htmx.js"></script>
+<script src="https://（自分の名前）.github.io/php-htmx.js"></script>
 <script src="https://unpkg.com/htmx.org@4"></script>
 ```
 
 ## 置き方
 
-必要なのは `php-htmx.js` の1ファイルだけです。GitHub Pagesなど、ブラウザから読める場所に置いてください。
+必要なのは `php-htmx.js` だけです（見本のゲームは `js-island.js` も使います）。GitHub Pagesなど、ブラウザから読める場所に置いてください。
 `example/` の見本は、このフォルダのままHTMLを直接開いても動きます。
 
 ## 書き方
@@ -36,6 +36,10 @@ HTMLの中に書いたPHPを、ブラウザの中で動かします。サーバ�
 
 - ファイルのアップロード、セッション、PHPから外部への通信
 - ソースを隠すこと。PHPもデータも見ている人の手元にあるので、パスワードなどは書かないでください。
+
+## js-island.js（なくても動きます）
+
+ゲームの画面やグラフ、手書き欄のような「JSで細かく動く部分」を、ページのほかの部分から切り離して置くためのタグです。php-htmx.js とは独立していて、片方だけでも使えます。使い方は `js-island.js` の先頭と、見本の `example/game.html` にあります。
 
 ## PHP本体について
 

@@ -9,7 +9,7 @@
 * { box-sizing: border-box }
 body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.6 system-ui, sans-serif }
 main { max-width: 860px; margin: auto; padding: 16px; display: grid; grid-template-columns: 1fr 1fr; gap: 16px 32px }
-in-game { grid-column: 1 / -1; display: block; aspect-ratio: 8 / 5; max-height: 62vh; width: 100%; background: #1b2140; border-radius: 8px; overflow: hidden }
+js-island { grid-column: 1 / -1; display: block; aspect-ratio: 8 / 5; max-height: 62vh; width: 100%; background: #1b2140; border-radius: 8px; overflow: hidden }
 div[hx-post] { display: none }
 h2 { font-size: 1.1rem; margin: 0 0 4px }
 p { margin: 4px 0 }
@@ -26,137 +26,14 @@ dialog #gacha { min-height: 1.6em; font-weight: 600 }
 dialog form { display: flex; gap: 8px; margin-top: 12px }
 button.plain { background: none; color: inherit; border: 1px solid var(--line) }
 </style>
-<script>
-// インゲームとアウトゲームの境目。ゲーム側は defineGame() だけを使う。
-//   受け取る: host.use("radius", 24, v => {...})
-//             まず初期値で呼ばれ、外から値が来たり変わったりするたびに呼ばれる。来なければ初期値のまま
-//             "radius" は <in-game data-radius="30">、"#coins" は外のページの id="coins" の中身（入力欄なら値）
-//             "modal" は外のページでモーダルダイアログが開いている間 true（用意は不要）
-//   外側で絞りたいとき: from="coins" と書くと読める要素を、events="game:over" と書くと出せるイベントを限定する
-//   知らせる: host.emit("game:over", {...}) → <in-game> から CustomEvent として出る
-// 同じゲームのコードが3通りで動く:
-//   1. <in-game> と同じページに書く   2. <in-game src="game.html"> で別ファイル   3. game.html を単体で開く
-(() => {
-  let setup, inline;                    // inline: src のない <in-game>
-  const start = (root, props, emit, want = () => {}) => {
-    const users = [];
-    const use = (name, initial, fn) => {
-      const read = () => {
-        const v = props[name];
-        if (v === undefined || v === "") return initial;
-        if (typeof initial === "number") return Number.isFinite(Number(v)) ? Number(v) : initial;
-        if (typeof initial === "boolean") return v !== "false" && v !== "0";
-        return v;
-      };
-      let now = read();
-      if (name[0] === "#") want(name.slice(1));
-      users.push(() => { const v = read(); if (v !== now) fn(now = v); });
-      fn(now);
-    };
-    setup(root, {use, emit});
-    return next => { props = next; users.forEach(f => f()); };
-  };
-
-  window.defineGame = fn => {
-    setup = fn;
-    if (inline) return inline.startInline();
-    if (document.querySelector("in-game")) return;
-    if (parent === window) {            // 3. 単体: つなぐ相手がいないので記録だけ出す
-      start(document.body, {...document.body.dataset}, (name, detail) => console.log(name, detail));
-      return;
-    }
-    // 2. iframeの中: postMessage でやり取り。返事は待たず、すぐ初期値で始める
-    const post = (type, name, detail) => parent.postMessage({inGame: type, name, detail}, "*");
-    addEventListener("message", e => {
-      if (e.source !== parent || e.data?.inGame !== "props") return;
-      update({...document.body.dataset, ...e.data.props});
-    });
-    const update = start(document.body, {...document.body.dataset}, (name, detail) => post("event", name, detail), id => post("want", id));
-    post("ready");
-  };
-
-  customElements.define("in-game", class extends HTMLElement {
-    #update; #sync; #wants = new Set;
-    #allows(attr, name) { return !this.hasAttribute(attr) || this.getAttribute(attr).split(/\s+/).includes(name); }
-    #props() {
-      // modal: ページのどこかで showModal() が開いている間 true
-      const props = {...this.dataset, modal: String(!!document.querySelector("dialog:modal"))};
-      for (const id of this.#wants) {
-        const el = document.getElementById(id);
-        if (el) props["#" + id] = "value" in el ? el.value : el.textContent.trim();
-      }
-      return props;
-    }
-    #want(id) {
-      if (!this.#allows("from", id)) return console.warn(`in-game: from にない "#${id}" は渡しません`);
-      if (!this.#wants.size) {          // 読みたい要素があるときだけページの変化を見張る
-        new MutationObserver(this.#sync).observe(document.documentElement, {childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ["value"]});
-        document.addEventListener("input", this.#sync);
-        document.addEventListener("change", this.#sync);
-      }
-      this.#wants.add(id);
-      this.#sync();
-    }
-    connectedCallback() {
-      if (this.shadowRoot) return;
-      this.attachShadow({mode: "open"});
-      // PHPからは HX-Trigger: {"game:props": {"target": "#game", "radius": 40}} でも変えられる
-      this.addEventListener("game:props", e => {
-        for (const [k, v] of Object.entries(e.detail)) if (k !== "target" && typeof v !== "object") this.dataset[k] = v;
-      });
-      let sent = "";
-      this.#sync = () => {
-        const props = this.#props(), key = JSON.stringify(props);
-        if (this.#update && key !== sent) { sent = key; this.#update(props); }
-      };
-      new MutationObserver(this.#sync).observe(this, {attributes: true});
-      new MutationObserver(this.#sync).observe(document.documentElement, {subtree: true, childList: true, attributes: true, attributeFilter: ["open"]});
-      const src = this.getAttribute("src");
-      if (src) return this.#startFrame(src);
-      inline = this;                    // 1. 同じページ
-      if (setup) this.startInline();
-    }
-    startInline() {
-      const root = document.createElement("div");
-      root.style.height = "100%";
-      this.shadowRoot.append(root);
-      this.#update = start(root, this.#props(), (name, detail) => this.#emit(name, detail), id => this.#want(id));
-      this.#sync();
-    }
-    #startFrame(src) {
-      const f = document.createElement("iframe");
-      f.title = this.getAttribute("aria-label") ?? "ゲーム";
-      f.style.cssText = "display:block;width:100%;height:100%;border:0";
-      addEventListener("message", e => {
-        if (e.source !== f.contentWindow) return;
-        const {inGame, name, detail} = e.data ?? {};
-        if (inGame === "ready") {
-          this.#update = props => f.contentWindow.postMessage({inGame: "props", props}, "*");
-          this.#update(this.#props());
-        } else if (inGame === "want") this.#want(String(name));
-        else if (inGame === "event") this.#emit(name, detail);
-      });
-      const packed = document.querySelector(`script[data-in-game="${CSS.escape(src)}"]`);  // build.py が埋めたもの
-      // file:// では sandbox 付きだと隣の .js を読めない。ローカルファイル同士は元々別オリジンなので外す
-      if (packed || location.protocol !== "file:") f.sandbox = "allow-scripts";
-      if (packed) f.srcdoc = JSON.parse(packed.textContent); else f.src = src;
-      this.shadowRoot.append(f);
-    }
-    // "game:over" のように : を含む名前だけ外に出す（click や htmx: を騙らせない）
-    #emit(name, detail) {
-      if (/^(?!htmx:)[\w-]+:/.test(name) && this.#allows("events", name)) this.dispatchEvent(new CustomEvent(name, {detail, bubbles: true}));
-      else console.warn(`in-game: "${name}" を無視しました`);
-    }
-  });
-})();
-</script>
+<script src="../js-island.js"></script>
 </head>
 <body>
 <main>
 <!-- インゲーム -->
-<in-game id="game" data-radius="24" aria-label="丸をたたくゲーム"></in-game>
+<js-island id="game" data-radius="24" aria-label="丸をたたくゲーム">
 <script>
-defineGame((root, host) => {
+island((root, host) => {
   const SECONDS = 10, W = 480, H = 300;
   root.innerHTML = `<style>canvas{display:block;width:100%;height:100%;object-fit:contain;touch-action:none;cursor:pointer}</style>
     <canvas width="${W}" height="${H}" aria-label="丸をたたくゲーム"></canvas>`;
@@ -224,6 +101,7 @@ defineGame((root, host) => {
   host.use("#coins", null, v => { coins = v; if (!playing) draw(); });
 });
 </script>
+</js-island>
 
 <!-- アウトゲーム: 通信は全部ここ。ゲームのことは game:over しか知らない -->
 <div hx-post="result.php" hx-trigger="game:over from:#game" hx-vals="js:{score: ctx.sourceEvent.detail.score}" hx-target="#ranking"></div>
@@ -311,9 +189,9 @@ function state_set(string $name, int $value): void {
     db()->prepare('DELETE FROM state WHERE name = ?')->execute([$name]);
     db()->prepare('INSERT INTO state (name, value) VALUES (?, ?)')->execute([$name, $value]);
 }
-// ゲームへ値を渡す（<in-game> の data-radius が変わる）
+// ゲームへ値を渡す（<js-island> の data-radius が変わる）
 function send_props(): void {
-    header('HX-Trigger: ' . json_encode(['game:props' => ['target' => '#game', 'radius' => state_get('radius')]]));
+    header('HX-Trigger: ' . json_encode(['island:props' => ['target' => '#game', 'radius' => state_get('radius')]]));
 }
 function coins(): string {
     return '<b id="coins" hx-swap-oob="true">' . state_get('coins') . '</b>';
