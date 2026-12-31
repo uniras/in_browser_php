@@ -272,9 +272,10 @@ island("#game", (root, host) => {
       this.add.zone(x, y, w, h).setInteractive({useHandCursor: true}).on("pointerover", () => { this.at = i; this.mark(); }).on("pointerup", () => this.time.now >= this.ready && b.tap());
     }
   }
-  function begin(scene) {
+  function begin(scene, practice = false) {
+    if (!out.mode && !practice) { game.scene.stop("Play"); scene.scene.start("Ask"); return; }      // 練習になるときは、先に断る
     audio ??= new (window.AudioContext || window.webkitAudioContext)(); audio.resume();
-    for (const s of ["Title", "Result", "Pause", "Play"]) if (s !== scene.scene.key) game.scene.stop(s);
+    for (const s of ["Title", "Ask", "Result", "Pause", "Play"]) if (s !== scene.scene.key) game.scene.stop(s);
     scene.scene.start("Play");
   }
 
@@ -296,6 +297,27 @@ island("#game", (root, host) => {
       if (out.best) this.label(x, y + 110 * u, `最高 ${out.best}`, 14, th.ink, 700);
       this.button(x, y + 156 * u, 210 * u, 50 * u, "はじめる", () => begin(this), true);
       this.button(x, y + 212 * u, 210 * u, 44 * u, "着せ替えと設定", () => host.emit("menu:open"));
+    }
+  }
+
+  // 練習で始めてよいかを聞く。開いている間に遊び方が届いたら、そのまま始められる画面に変わる
+  class Ask extends Panel {
+    constructor() { super("Ask"); this.wait = 600; }
+    layout(th) {
+      const {width: w, height: h} = this.scale, u = unit(this), x = w / 2, y = h / 2, back = () => this.scene.start("Title");
+      this.cameras.main.setBackgroundColor(th.bg);
+      if (out.mode) {
+        this.ready = this.time.now + this.wait;             // 押そうとした瞬間にボタンが入れ替わっても、うっかり始めない
+        this.label(x, y - 112 * u, "用意ができました", 24, th.main, 800);
+        this.label(x, y - 68 * u, out.name, 18, th.ink, 800); this.label(x, y - 44 * u, out.about, 14, th.sub);
+        this.button(x, y + 10 * u, 210 * u, 50 * u, "はじめる", () => begin(this), true);
+        this.button(x, y + 66 * u, 210 * u, 44 * u, "戻る", back);
+      } else {
+        this.label(x, y - 112 * u, "今は練習になります", 24, th.main, 800);
+        this.label(x, y - 60 * u, "遊び方がまだ届いていません。\n練習では記録が付きません。", 14, th.sub).setLineSpacing(5 * u);
+        this.button(x, y + 10 * u, 210 * u, 50 * u, "戻る", back, true);
+        this.button(x, y + 66 * u, 210 * u, 44 * u, "練習で始める", () => begin(this, true));
+      }
     }
   }
 
@@ -381,7 +403,7 @@ island("#game", (root, host) => {
       const canvas = game.canvas, off = new AbortController, on = (type, fn) => canvas.addEventListener(type, fn, {signal: off.signal});
       this.events.once("shutdown", () => off.abort());
       const KEYS = {ArrowLeft: "left", ArrowRight: "right", ArrowDown: "soft", ArrowUp: "cw", KeyX: "cw", KeyZ: "ccw", Space: "drop", KeyC: "hold", ShiftLeft: "hold", ShiftRight: "hold", KeyP: "pause", Escape: "pause"};
-      on("keydown", e => { const a = KEYS[e.code]; if (!a || !this.scene.isActive()) return; e.preventDefault(); if (!e.repeat) this.press(a); });
+      on("keydown", e => { const a = KEYS[e.code]; if (!a || !this.scene.isActive() || this.scene.isActive("Result")) return; e.preventDefault(); if (!e.repeat) this.press(a); });
       on("keyup", e => { const a = KEYS[e.code]; if (a) this.release(a); });
       on("blur", () => { this.held = {}; this.dir = 0; this.halt(); });     // ほかを触ったら止める
       const fingers = new Map, at = e => { const r = canvas.getBoundingClientRect(); return [(e.clientX - r.left) * dpr, (e.clientY - r.top) * dpr]; };
@@ -503,7 +525,7 @@ island("#game", (root, host) => {
       this.label(w / 2, y - 130 * u, r.done ? "お見事" : "ここまで", 32, th.main, 800);
       this.label(w / 2, y - 82 * u, fast && r.done ? clock(r.ms / 1000, true) : fast ? `${r.lines}段` : `${r.score.toLocaleString()}点`, 26, th.ink, 800);
       this.label(w / 2, y - 50 * u, [fast ? `${r.goal}段そろえると記録になる` : `${r.lines}段　速さ ${r.level}`, out.best && `最高 ${out.best}`].filter((s, i) => s && !(fast && r.done && !i)).join("　"), 14, th.sub);
-      this.button(w / 2, y, 200 * u, 50 * u, "もう一度", () => begin(this), true);
+      this.button(w / 2, y, 200 * u, 50 * u, r.mode === out.mode ? "もう一度" : `${out.name}で始める`, () => begin(this, r.mode === ""), true);
       this.button(w / 2, y + 56 * u, 200 * u, 44 * u, "戻る", () => { this.scene.stop("Play"); this.scene.start("Title"); });
     }
   }
@@ -514,7 +536,7 @@ island("#game", (root, host) => {
     type: Phaser.AUTO, parent: root, width: w, height: h, backgroundColor: theme().bg, banner: false,
     scale: {mode: Phaser.Scale.NONE, zoom: 1 / dpr}, audio: {noAudio: true},
     input: {windowEvents: false, keyboard: {target: root}},     // キーは、ゲームを触っているときだけ受け取る
-    scene: [Boot, Title, Play, Pause, Result],
+    scene: [Boot, Title, Ask, Play, Pause, Result],
   });
   root.phaser = game;                                     // 開発者ツールから触れるように
   let modal = false;
