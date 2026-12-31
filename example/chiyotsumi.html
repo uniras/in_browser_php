@@ -56,15 +56,16 @@ class Stack {
     };
   })();
 
-  constructor(mode, notify = () => {}) {
-    this.mode = mode; this.notify = notify;
+  // rule: lines=この段数で終わり seconds=この秒数で終わり（0なら無し） race=速さを競う（落ちる速さは変わらない）
+  constructor(rule, notify = () => {}) {
+    this.rule = rule; this.notify = notify;
     this.rows = Array.from({length: Stack.H}, () => Array(Stack.W).fill(-1));
     this.queue = []; this.held = -1; this.canHold = true; this.over = false; this.done = false;
     this.score = this.lines = this.time = this.fall = this.rest = this.moves = this.clearTime = 0;
     this.combo = -1; this.special = false; this.full = [];
     this.next();
   }
-  get level() { return this.mode === "sprint" ? 1 : Math.min(15, 1 + Math.floor(this.lines / 10)); }
+  get level() { return this.rule.race ? 1 : Math.min(15, 1 + Math.floor(this.lines / 10)); }
   get speed() { return (.8 - (this.level - 1) * .007) ** (this.level - 1); }          // 1段落ちるのにかかる秒数
 
   cells(p = this.piece) { return Stack.SHAPES[p.kind].turns[p.turn].map(([x, y]) => [p.x + x, p.y + y]); }
@@ -125,7 +126,8 @@ class Stack {
   step(dt) {
     if (this.over) return;
     this.time += dt;
-    if (this.mode === "ultra" && this.time >= 120) { this.time = 120; return this.finish(); }
+    const {seconds} = this.rule;
+    if (seconds && this.time >= seconds) { this.time = seconds; return this.finish(); }
     if (this.full.length) { if ((this.clearTime -= dt) <= 0) this.collapse(); return; }
     if (!this.fits({...this.piece, y: this.piece.y + 1})) {
       if ((this.rest += dt) >= .5) this.lock();
@@ -157,7 +159,7 @@ class Stack {
     const n = this.full.length, before = this.level;
     this.rows = [...Array.from({length: n}, () => Array(Stack.W).fill(-1)), ...this.rows.filter((_, i) => !this.full.includes(i))];
     this.full = []; this.lines += n;
-    if (this.lines >= {sprint: 40, marathon: 150}[this.mode]) return this.finish();
+    if (this.rule.lines && this.lines >= this.rule.lines) return this.finish();
     if (this.level > before) this.notify("level");
     this.next();
   }
@@ -171,11 +173,12 @@ island("#game", (root, host) => {
   if (!window.Phaser) { root.textContent = "Phaserを読み込めませんでした。通信を確認して、ページを開き直してください。"; return; }
 
   // ---- 外から来るかもしれない値。来なければこの初期値で遊べる ----------------
-  const out = {mode: "marathon", theme: "haru", ghost: true, fast: false, pad: false, best: ""};
+  // 初期値は外にある遊び方の写しにせず、終わりのない「練習」にしてある（写すと、外を変えたときにずれる）
+  const out = {mode: "", name: "練習", about: "記録は付きません", lines: 0, seconds: 0, race: false,
+    theme: "haru", ghost: true, fast: false, pad: false, best: ""};
   let game = null;
   for (const k of Object.keys(out)) host.use(k, out[k], v => { out[k] = v; game?.events.emit("outside"); });
 
-  const MODES = {marathon: ["じっくり", "150段を目指す。だんだん速くなる"], sprint: ["四十段", "40段そろえるまでの速さを競う"], ultra: ["二分", "2分でどれだけ点を取れるか"]};
   const THEMES = {
     haru: {bg: "#f3ead9", board: "#fffaf0", grid: "#ece0ca", ink: "#3b2f2a", sub: "#74645a", main: "#b23a31", on: "#fff8ee", btn: "#fbf5e9", edge: "#cdbb9e", cells: ["#2f8f92", "#c9931c", "#87539f", "#568f45", "#bf4036", "#3c5aa0", "#cf6c26"]},
     ai:   {bg: "#d9e3ea", board: "#f6fafc", grid: "#dfe9ef", ink: "#182c47", sub: "#4d6480", main: "#1f4577", on: "#f4f9fc", btn: "#eef4f8", edge: "#a9bccb", cells: ["#3f8fb0", "#a58b4c", "#4a5aa3", "#4f9a94", "#8a4560", "#1f3a66", "#6f93bd"]},
@@ -289,8 +292,7 @@ island("#game", (root, host) => {
         this.label(cx, y, s, 34, "#fffdf6", 800).setStroke("rgba(50,20,15,.65)", 7 * u);
         if (!calm) { im.setAlpha(0); this.tweens.add({targets: im, alpha: 1, y: {from: y - 40 * u, to: y}, duration: 320, delay: i * 90, ease: "Bounce.out"}); }
       });
-      const [name, about] = MODES[out.mode] ?? MODES.marathon;
-      this.label(x, y + 60 * u, name, 20, th.main, 800); this.label(x, y + 86 * u, about, 14, th.sub);
+      this.label(x, y + 60 * u, out.name, 20, th.main, 800); this.label(x, y + 86 * u, out.about, 14, th.sub);
       if (out.best) this.label(x, y + 110 * u, `最高 ${out.best}`, 14, th.ink, 700);
       this.button(x, y + 156 * u, 210 * u, 50 * u, "はじめる", () => begin(this), true);
       this.button(x, y + 212 * u, 210 * u, 44 * u, "着せ替えと設定", () => host.emit("menu:open"));
@@ -301,8 +303,9 @@ island("#game", (root, host) => {
   class Play extends Phaser.Scene {
     constructor() { super("Play"); }
     create() {
-      this.mode = MODES[out.mode] ? out.mode : "marathon"; this.ready = .7; this.ended = false;
-      this.stack = new Stack(this.mode, (what, info) => this.heard(what, info));
+      this.mode = out.mode; const {lines, seconds, race} = out; this.rule = {lines, seconds, race};      // 途中で変わっても、次の回から効く
+      this.ready = .7; this.ended = false;
+      this.stack = new Stack(this.rule, (what, info) => this.heard(what, info));
       this.build(); this.controls();
       const redo = () => this.build();
       this.scale.on("resize", redo); game.events.on("outside", redo);
@@ -453,8 +456,8 @@ island("#game", (root, host) => {
       });
       this.nexts.forEach((l, i) => mini(l, s.queue[i], this.nextAt(i))); mini(this.stock, s.held, this.stockAt, s.canHold ? 1 : .4);
       const sep = this.tall ? "　" : "\n";
-      if (this.mode === "sprint") { this.main.setText(clock(s.time, true)); this.info.setText(`あと ${Math.max(0, 40 - s.lines)}段`); }
-      else { this.main.setText(s.score.toLocaleString()); this.info.setText([this.mode === "ultra" ? `残り ${clock(Math.ceil(120 - s.time))}` : `${s.lines}段`, `速さ ${s.level}`].join(sep)); }
+      if (this.rule.race) { this.main.setText(clock(s.time, true)); this.info.setText(`あと ${Math.max(0, this.rule.lines - s.lines)}段`); }
+      else { this.main.setText(s.score.toLocaleString()); this.info.setText([this.rule.seconds ? `残り ${clock(Math.ceil(this.rule.seconds - s.time))}` : `${s.lines}段`, `速さ ${s.level}`].join(sep)); }
     }
 
     // 決まりのほうから届く知らせに、音と動きを付ける
@@ -478,7 +481,7 @@ island("#game", (root, host) => {
       this.ended = true; const s = this.stack; sounds[s.done ? "done" : "over"]();
       const result = {mode: this.mode, score: Math.round(s.score), lines: s.lines, ms: Math.round(s.time * 1000), level: s.level, done: s.done ? 1 : 0};
       host.emit("run:over", result);
-      this.time.delayedCall(1000, () => this.scene.launch("Result", result));
+      this.time.delayedCall(1000, () => this.scene.launch("Result", {...result, ...this.rule, lines: s.lines, goal: this.rule.lines}));
     }
   }
 
@@ -495,11 +498,11 @@ island("#game", (root, host) => {
   class Result extends Panel {
     constructor() { super("Result"); this.wait = 600; }     // 落とすキーの連打で、うっかり始めないように
     layout(th) {
-      const {width: w, height: h} = this.scale, u = unit(this), r = this.info, y = h / 2, fast = r.mode === "sprint";
+      const {width: w, height: h} = this.scale, u = unit(this), r = this.info, y = h / 2, fast = r.race;
       this.veil(.9);
       this.label(w / 2, y - 130 * u, r.done ? "お見事" : "ここまで", 32, th.main, 800);
       this.label(w / 2, y - 82 * u, fast && r.done ? clock(r.ms / 1000, true) : fast ? `${r.lines}段` : `${r.score.toLocaleString()}点`, 26, th.ink, 800);
-      this.label(w / 2, y - 50 * u, [fast ? "40段そろえると記録になる" : `${r.lines}段　速さ ${r.level}`, out.best && `最高 ${out.best}`].filter((s, i) => s && !(fast && r.done && !i)).join("　"), 14, th.sub);
+      this.label(w / 2, y - 50 * u, [fast ? `${r.goal}段そろえると記録になる` : `${r.lines}段　速さ ${r.level}`, out.best && `最高 ${out.best}`].filter((s, i) => s && !(fast && r.done && !i)).join("　"), 14, th.sub);
       this.button(w / 2, y, 200 * u, 50 * u, "もう一度", () => begin(this), true);
       this.button(w / 2, y + 56 * u, 200 * u, 44 * u, "戻る", () => { this.scene.stop("Play"); this.scene.start("Title"); });
     }
@@ -556,7 +559,7 @@ island("#game", (root, host) => {
 <script type="text/x-php" data-file="home.php">
 <?php
 require 'lib.php';
-respond(board(get('mode')));
+respond(board(mode()));
 </script>
 
 <script type="text/x-php" data-file="run.php">
@@ -566,11 +569,13 @@ require 'lib.php';
 if ($_SERVER['REQUEST_METHOD'] !== 'POST') { http_response_code(405); exit; }
 
 $in = fn(string $k, int $max): int => max(0, min($max, (int)($_POST[$k] ?? 0)));
-$mode = isset(MODES[$_POST['mode'] ?? '']) ? $_POST['mode'] : 'marathon';
-$lines = $in('lines', $mode === 'sprint' ? 43 : 153);
+$mode = $_POST['mode'] ?? '';
+if (!isset(MODES[$mode])) { respond(board(mode(), '練習の記録は付きません')); exit; }      // PHPが起動する前に始めた場合など
+$rule = MODES[$mode];
+$lines = $in('lines', $rule['lines'] ? $rule['lines'] + 3 : 999);      // 最後に4段まとめて消すと、3段まで超える
 $ms = $in('ms', 24 * 3600 * 1000);
 $score = min($in('score', 9999999), 5000 + $lines * 60000);
-$done = $in('done', 1) && ($mode !== 'sprint' || ($lines >= 40 && $ms >= 8000)) ? 1 : 0;
+$done = $in('done', 1) && (!$rule['race'] || ($lines >= $rule['lines'] && $ms >= $rule['lines'] * 200)) ? 1 : 0;
 
 $before = best($mode);
 db()->prepare('INSERT INTO runs (mode, score, lines, ms, level, done, played_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
@@ -591,7 +596,7 @@ $ok = $_SERVER['REQUEST_METHOD'] === 'POST' && match ($name) {
 };
 if (!$ok) { http_response_code(400); exit; }
 set($name, $value);
-respond(board(get('mode')));
+respond(board(mode()));
 </script>
 
 <script type="text/x-php" data-file="lib.php">
@@ -599,7 +604,13 @@ respond(board(get('mode')));
 // 持ち主はPHP。画面にもゲームにも、結果だけを渡す
 require 'db.php';
 
-const MODES = ['marathon' => 'じっくり', 'sprint' => '四十段', 'ultra' => '二分'];
+// 遊び方。足したり変えたりするのはここだけでよい。ゲームへは選んでいる1つを渡す
+//   lines: この段数で終わり　seconds: この秒数で終わり（0なら無し）　race: 速さを競う（終わるまでの時間が記録になる）
+const MODES = [
+    'marathon' => ['name' => 'じっくり', 'about' => '150段を目指す。だんだん速くなる', 'lines' => 150, 'seconds' => 0,   'race' => false],
+    'sprint'   => ['name' => '四十段',   'about' => '40段そろえるまでの速さを競う',   'lines' => 40,  'seconds' => 0,   'race' => true],
+    'ultra'    => ['name' => '二分',     'about' => '2分でどれだけ点を取れるか',       'lines' => 0,   'seconds' => 120, 'race' => false],
+];
 const THEMES = ['haru' => ['春霞', 0], 'ai' => ['藍染', 40], 'yoru' => ['夜桜', 120]];      // 名前、使えるようになる通算の段数
 const FIRST = ['mode' => 'marathon', 'theme' => 'haru', 'ghost' => '1', 'fast' => '0', 'pad' => '0'];
 
@@ -613,20 +624,21 @@ function set(string $name, string $value): void {
     db()->prepare('DELETE FROM state WHERE name = ?')->execute([$name]);
     db()->prepare('INSERT INTO state (name, value) VALUES (?, ?)')->execute([$name, $value]);
 }
+function mode(): string { $m = get('mode'); return isset(MODES[$m]) ? $m : FIRST['mode']; }      // 遊び方を消したあとでも困らないように
 function total(): int { return (int)db()->query('SELECT SUM(lines) FROM runs')->fetchColumn(); }
 function top(string $mode, int $n): array {              // 四十段は速い順、ほかは点の高い順
-    $st = db()->prepare('SELECT * FROM runs WHERE mode = ? ' . ($mode === 'sprint' ? 'AND done = 1 ORDER BY ms' : 'ORDER BY score DESC') . ", id LIMIT $n");
+    $st = db()->prepare('SELECT * FROM runs WHERE mode = ? ' . (MODES[$mode]['race'] ? 'AND done = 1 ORDER BY ms' : 'ORDER BY score DESC') . ", id LIMIT $n");
     $st->execute([$mode]);
     return $st->fetchAll(PDO::FETCH_ASSOC);
 }
 function show(array $r): string {
-    return $r['mode'] === 'sprint' ? sprintf('%d:%05.2f', intdiv($r['ms'], 60000), $r['ms'] % 60000 / 1000) : number_format($r['score']) . '点';
+    return MODES[$r['mode']]['race'] ? sprintf('%d:%05.2f', intdiv($r['ms'], 60000), $r['ms'] % 60000 / 1000) : number_format($r['score']) . '点';
 }
 function best(string $mode): string { $r = top($mode, 1); return $r ? show($r[0]) : ''; }
 
 function respond(string $body): void {
-    $mode = get('mode');
-    header('HX-Trigger: ' . json_encode(['island:props' => ['target' => '#game', 'mode' => $mode, 'theme' => get('theme'),
+    $mode = mode();
+    header('HX-Trigger: ' . json_encode(['island:props' => ['target' => '#game', 'mode' => $mode, ...MODES[$mode], 'theme' => get('theme'),
         'ghost' => get('ghost') === '1', 'fast' => get('fast') === '1', 'pad' => get('pad') === '1', 'best' => best($mode)]]));
     echo $body, modes($mode), menu();
 }
@@ -637,7 +649,7 @@ function choice(string $name, string $value, string $label, string $note, bool $
 }
 function modes(string $now): string {
     $html = '';
-    foreach (MODES as $k => $name) $html .= choice('mode', $k, $name, best($k) ? '最高 ' . best($k) : 'まだ遊んでいない', $k === $now);
+    foreach (MODES as $k => $m) $html .= choice('mode', $k, $m['name'], best($k) ? '最高 ' . best($k) : 'まだ遊んでいない', $k === $now);
     return '<div id="modes" hx-swap-oob="innerMorph">' . $html . '</div>';
 }
 function menu(): string {
@@ -651,7 +663,7 @@ function menu(): string {
 }
 function board(string $mode, string $message = ''): string {
     $rows = top($mode, 5);
-    $html = '<p>' . ($message ? "<b role=\"status\">$message</b>　" : '') . '<small>' . MODES[$mode] . '</small></p>';
+    $html = '<p>' . ($message ? "<b role=\"status\">$message</b>　" : '') . '<small>' . MODES[$mode]['name'] . '</small></p>';
     if (!$rows) return $html . '<p><small>まだ記録はありません</small></p>';
     foreach ($rows as $r) $items[] = '<li><b>' . show($r) . "</b><small>{$r['lines']}段　{$r['played_at']}</small></li>";
     return $html . '<ol>' . implode('', $items) . '</ol>';
