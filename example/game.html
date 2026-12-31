@@ -4,27 +4,17 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>丸をたたけ</title>
+<link rel="stylesheet" crossorigin href="https://cdn.jsdelivr.net/npm/@knadh/oat@1/oat.min.css">
 <style>
-:root { color-scheme: light dark; --bg: light-dark(#f5f6fa, #14172a); --ink: light-dark(#1b2140, #e8eaf4); --sub: light-dark(#5a6180, #a3a9c6); --line: light-dark(#cfd3e3, #343a5c); --accent: light-dark(#a85a00, #ffb454); --on: light-dark(#fff, #1b2140) }
-* { box-sizing: border-box }
-body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.6 system-ui, sans-serif }
+/* 部品の見た目はOat。ここには色と、このページだけの配置を書く */
+:root { --primary: light-dark(#a85a00, #ffb454); --primary-foreground: light-dark(#fff, #1b2140); --ring: light-dark(#a85a00, #ffb454); --text-2: 1.125rem }
 main { max-width: 860px; margin: auto; padding: 16px; display: grid; grid-template-columns: 1fr 1fr; gap: 16px 32px }
 js-island { grid-column: 1 / -1; display: block; aspect-ratio: 8 / 5; max-height: 62vh; width: 100%; background: #1b2140; border-radius: 8px; overflow: hidden }
-div[hx-post] { display: none }
-h2 { font-size: 1.1rem; margin: 0 0 4px }
-p { margin: 4px 0 }
-button { font: inherit; font-weight: 600; background: var(--accent); color: var(--on); border: 0; border-radius: 6px; padding: 8px 18px; cursor: pointer }
-:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
-ol { margin: 0; padding-left: 1.6em }
-li b { font-variant-numeric: tabular-nums }
-small { color: var(--sub); margin-left: 8px }
-@media (max-width: 560px) { main { grid-template-columns: 1fr } }
+li b { font-variant-numeric: tabular-nums; margin-right: 8px }
+small { color: var(--muted-foreground) }
 #coins:empty::before { content: "…" }
-dialog { border: 0; border-radius: 10px; padding: 20px 24px; width: min(360px, 90vw); background: var(--bg); color: var(--ink) }
-dialog::backdrop { background: rgb(0 0 0 / .5) }
-dialog #gacha { min-height: 1.6em; font-weight: 600 }
-dialog form { display: flex; gap: 8px; margin-top: 12px }
-button.plain { background: none; color: inherit; border: 1px solid var(--line) }
+#gacha { min-height: 1.6em; font-weight: 600 }
+@media (max-width: 560px) { main { grid-template-columns: 1fr } }
 </style>
 <script crossorigin src="https://uniras.github.io/in_browser_php/js-island.js"></script>
 <!-- インゲームの処理。画面のどこに置くかは <js-island id="game"> で決める -->
@@ -104,7 +94,7 @@ island("#game", (root, host) => {
 <js-island id="game" data-radius="24" aria-label="丸をたたくゲーム"></js-island>
 
 <!-- アウトゲーム: 通信は全部ここ。ゲームのことは game:over しか知らない -->
-<div hx-post="result.php" hx-trigger="game:over from:#game" hx-vals="js:{score: ctx.sourceEvent.detail.score}" hx-target="#ranking"></div>
+<div hidden hx-post="result.php" hx-trigger="game:over from:#game" hx-vals="js:{score: ctx.sourceEvent.detail.score}" hx-target="#ranking"></div>
 <section>
   <h2>コイン</h2>
   <p><b id="coins"></b> 枚</p>
@@ -112,19 +102,20 @@ island("#game", (root, host) => {
 </section>
 <section>
   <h2>ランキング</h2>
-  <div id="ranking" hx-get="result.php" hx-trigger="load">読み込み中…</div>
+  <div id="ranking" hx-get="result.php" hx-trigger="load"><p class="hstack" aria-busy="true" data-spinner="small">読み込み中…</p></div>
 </section>
 </main>
 <!-- ゲームからの gacha:open でも、上のボタンでも開く -->
 <dialog id="gachaDialog" aria-labelledby="gachaTitle"
   hx-on="gacha:open from:body -> this.showModal(); click from:#openGacha -> this.showModal()">
-  <h2 id="gachaTitle">ガチャ</h2>
-  <p>1回5枚。当たると丸が大きくなります</p>
+  <header><h2 id="gachaTitle">ガチャ</h2><p>1回5枚。当たると丸が大きくなります</p></header>
   <!-- 開くときに自分で中身を消す。消したい要素が増えたら、同じ hx-on をその要素に書く -->
   <p id="gacha" role="status" hx-on="beforetoggle[newState=='open'] from:#gachaDialog -> this.textContent = ''"></p>
   <form method="dialog">
-    <button type="button" hx-post="gacha.php" hx-target="#gacha">5枚で引く</button>
-    <button class="plain">閉じる</button>
+    <footer>
+      <button class="outline">閉じる</button>
+      <button type="button" hx-post="gacha.php" hx-target="#gacha">5枚で引く</button>
+    </footer>
   </form>
 </dialog>
 

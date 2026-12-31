@@ -4,33 +4,22 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>灯守り</title>
+<link rel="stylesheet" crossorigin href="https://cdn.jsdelivr.net/npm/@knadh/oat@1/oat.min.css">
 <style>
-:root { color-scheme: dark; --bg: #0e1618; --panel: #172326; --ink: #ece6d6; --sub: #9db0ac; --line: #2c3f42; --fire: #ffb054; --on: #2a1602 }
-* { box-sizing: border-box }
-body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.6 system-ui, "Hiragino Sans", "Yu Gothic UI", sans-serif }
+/* 部品の見た目はOat。ここには色と、このページだけの配置を書く */
+:root {
+  color-scheme: dark; --background: #0e1618; --foreground: #ece6d6; --card: #172326; --card-foreground: #ece6d6; --primary: #ffb054; --primary-foreground: #2a1602;
+  --muted: #223236; --muted-foreground: #9db0ac; --accent: #1f2e32; --border: #2c3f42; --input: #4a6165; --ring: #ffb054;
+  --radius-medium: .5rem; --text-2: 1.125rem; --font-sans: system-ui, "Hiragino Sans", "Yu Gothic UI", sans-serif;
+}
 main { max-width: 1080px; margin: auto; padding: 12px; display: grid; grid-template-columns: 3fr 2fr; gap: 20px 32px }
 js-island { grid-column: 1 / -1; display: block; height: min(76svh, 640px); min-height: 380px; border-radius: 10px; overflow: hidden; background: #101c1b }
-h2 { font-size: 1.05rem; margin: 0 0 8px }
-p { margin: 0 }
-button { font: inherit; color: inherit; cursor: pointer; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); padding: 10px 16px; min-height: 44px }
-button:hover:not(:disabled) { border-color: var(--fire) }
-button:disabled { cursor: default; opacity: .5 }
-button.main { background: var(--fire); color: var(--on); border-color: var(--fire); font-weight: 700 }
-:focus-visible { outline: 2px solid var(--fire); outline-offset: 2px }
-small { color: var(--sub) }
-.wallet { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 20px }
-.wallet b { font-size: 1.5rem; color: var(--fire); font-variant-numeric: tabular-nums }
-#stages { display: grid; gap: 8px }
-#stages button { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; width: 100%; text-align: left }
-#stages [aria-pressed=true] { border-color: var(--fire); background: #2a2a1f }
-#board ol { margin: 0; padding-left: 1.6em }
-#board li b { font-variant-numeric: tabular-nums; margin-right: 8px }
-dialog { border: 1px solid var(--line); border-radius: 12px; padding: 20px; width: min(520px, 94vw); background: var(--bg); color: var(--ink) }
-dialog::backdrop { background: rgb(0 0 0 / .6) }
-#shop { display: grid; gap: 8px; margin: 12px 0 16px }
-#shop button { display: grid; grid-template-columns: 1fr auto; gap: 0 12px; width: 100%; text-align: left }
-#shop button span:last-child { grid-row: 1 / 3; grid-column: 2; align-self: center; font-weight: 700; font-variant-numeric: tabular-nums }
-[hidden] { display: none }
+small { color: var(--muted-foreground) }
+li b { font-variant-numeric: tabular-nums; margin-right: 8px }
+#sparks { font-size: 1.5rem; color: var(--primary); font-variant-numeric: tabular-nums }
+.choice { width: 100%; min-height: 44px; justify-content: space-between; text-align: left; white-space: normal; background: var(--card) }
+.choice > b { white-space: nowrap }
+.choice[aria-pressed=true] { border-color: var(--primary); box-shadow: inset 4px 0 var(--primary) }
 @media (max-width: 700px) { main { grid-template-columns: 1fr } }
 @media (max-height: 500px) { js-island { height: 96svh; min-height: 0 } main { padding: 4px 12px } }
 </style>
@@ -624,21 +613,20 @@ island("#game", (root, host) => {
 
 <section>
   <h2>行き先</h2>
-  <div id="stages"><p><small>読み込み中…</small></p></div>
+  <div id="stages" class="vstack gap-2"><p class="hstack" aria-busy="true" data-spinner="small">読み込み中…</p></div>
 </section>
 <section>
-  <div class="wallet"><p>火種 <b id="sparks"></b></p><button id="openShop" class="main">強化する</button></div>
+  <div class="hstack justify-between mb-4"><p>火種 <b id="sparks"></b></p><button id="openShop">強化する</button></div>
   <h2>記録</h2>
-  <div id="board" hx-get="home.php" hx-trigger="load"><p><small>読み込み中…</small></p></div>
+  <div id="board" hx-get="home.php" hx-trigger="load"><p class="hstack" aria-busy="true" data-spinner="small">読み込み中…</p></div>
 </section>
 </main>
 
 <dialog id="shopDialog" aria-labelledby="shopTitle"
   hx-on="shop:open from:body -> this.showModal(); click from:#openShop -> this.showModal()">
-  <h2 id="shopTitle">灯具屋</h2>
-  <p><small>強化は次に出かけるときから効きます</small></p>
-  <div id="shop"></div>
-  <form method="dialog"><button>閉じる</button></form>
+  <header><h2 id="shopTitle">灯具屋</h2><p>強化は次に出かけるときから効きます</p></header>
+  <div id="shop" class="vstack gap-2"></div>
+  <form method="dialog"><footer><button class="outline">閉じる</button></footer></form>
 </dialog>
 
 <!-- ここからPHP -->
@@ -737,16 +725,15 @@ function outside(): string {
 <b id="sparks" hx-swap-oob="true"><?= get('sparks') ?></b>
 <div id="stages" hx-swap-oob="innerMorph">
 <?php foreach (STAGES as $n => $name): $best = best($n) ?>
-<button id="stage<?= $n ?>" hx-post="stage.php" hx-vals='{"stage": <?= $n ?>}' hx-swap="none" aria-pressed="<?= $n === $stage ? 'true' : 'false' ?>" <?= $n > unlocked() ? 'disabled' : '' ?>>
+<button id="stage<?= $n ?>" class="outline choice" hx-post="stage.php" hx-vals='{"stage": <?= $n ?>}' hx-swap="none" aria-pressed="<?= $n === $stage ? 'true' : 'false' ?>" <?= $n > unlocked() ? 'disabled' : '' ?>>
 <b><?= $name ?></b><small><?= $n > unlocked() ? '「' . STAGES[$n - 1] . '」の主を倒すと行ける' : ($best ? "最高 {$best}点" : 'まだ行っていない') ?></small></button>
 <?php endforeach ?>
 </div>
 <div id="shop" hx-swap-oob="innerMorph">
 <?php foreach (ITEMS as $k => [$name]): $lv = get($k); $price = price($k) ?>
-<button id="buy-<?= $k ?>" hx-post="buy.php" hx-vals='{"item": "<?= $k ?>"}' hx-swap="none" <?= $price === null || get('sparks') < $price ? 'disabled' : '' ?>>
-<b><?= $name ?> <small><?= $lv ?>/<?= count(PRICES) ?></small></b>
-<small><?= show($k, $lv) ?><?= $price === null ? '' : ' → ' . show($k, $lv + 1) ?></small>
-<span><?= $price === null ? '最大' : "火種 {$price}" ?></span></button>
+<button id="buy-<?= $k ?>" class="outline choice" hx-post="buy.php" hx-vals='{"item": "<?= $k ?>"}' hx-swap="none" <?= $price === null || get('sparks') < $price ? 'disabled' : '' ?>>
+<span><b><?= $name ?></b> <small><?= $lv ?>/<?= count(PRICES) ?></small><br><small><?= show($k, $lv) ?><?= $price === null ? '' : ' → ' . show($k, $lv + 1) ?></small></span>
+<b><?= $price === null ? '最大' : "火種 {$price}" ?></b></button>
 <?php endforeach ?>
 </div>
 <?php return ob_get_clean();

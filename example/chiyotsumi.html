@@ -4,29 +4,21 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>千代つみ</title>
+<link rel="stylesheet" crossorigin href="https://cdn.jsdelivr.net/npm/@knadh/oat@1/oat.min.css">
 <style>
-:root { color-scheme: light; --bg: #efe5d3; --panel: #fbf5e9; --ink: #3b2f2a; --sub: #74645a; --line: #d8c9b0; --red: #b23a31 }
-* { box-sizing: border-box }
-body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.6 system-ui, "Hiragino Sans", "Yu Gothic UI", sans-serif }
+/* 部品の見た目はOat。ここには色と、このページだけの配置を書く */
+:root {
+  color-scheme: light; --background: #efe5d3; --foreground: #3b2f2a; --card: #fbf5e9; --card-foreground: #3b2f2a; --primary: #b23a31; --primary-foreground: #fff8ee;
+  --muted: #e4d7c0; --muted-foreground: #74645a; --accent: #f7eedd; --border: #d8c9b0; --input: #b5a388; --ring: #b23a31;
+  --radius-medium: .5rem; --text-2: 1.125rem; --text-3: 1rem; --font-sans: system-ui, "Hiragino Sans", "Yu Gothic UI", sans-serif;
+}
 main { max-width: 960px; margin: auto; padding: 12px; display: grid; grid-template-columns: 1fr 1fr; gap: 20px 32px }
-js-island { grid-column: 1 / -1; display: block; height: min(82svh, 680px); min-height: 420px; border-radius: 10px; overflow: hidden; background: #f3ead9; border: 1px solid var(--line) }
-h2 { font-size: 1.05rem; margin: 0 0 8px }
-h3 { font-size: .95rem; margin: 16px 0 6px }
-p { margin: 0 }
-button { font: inherit; color: inherit; cursor: pointer; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); padding: 10px 16px; min-height: 44px }
-button:hover:not(:disabled) { border-color: var(--red) }
-button:disabled { cursor: default; opacity: .55 }
-button[aria-pressed=true] { border-color: var(--red); box-shadow: inset 4px 0 var(--red) }
-:focus-visible { outline: 2px solid var(--red); outline-offset: 2px }
-small { color: var(--sub) }
-.list { display: grid; gap: 8px }
-.list button { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; width: 100%; text-align: left }
-#board ol { margin: 0; padding-left: 1.6em }
-#board li b { font-variant-numeric: tabular-nums; margin-right: 8px }
-dialog { border: 1px solid var(--line); border-radius: 12px; padding: 20px; width: min(460px, 94vw); background: var(--bg); color: var(--ink) }
-dialog::backdrop { background: rgb(40 25 15 / .5) }
-dialog form { margin-top: 16px }
-[hidden] { display: none }
+js-island { grid-column: 1 / -1; display: block; height: min(82svh, 680px); min-height: 420px; border-radius: 10px; overflow: hidden; background: #f3ead9; border: 1px solid var(--border) }
+small { color: var(--muted-foreground) }
+li b { font-variant-numeric: tabular-nums; margin-right: 8px }
+.choice { width: 100%; min-height: 44px; justify-content: space-between; text-align: left; white-space: normal; background: var(--card) }
+.choice[aria-pressed=true] { border-color: var(--primary); box-shadow: inset 4px 0 var(--primary) }
+#menu label { min-height: 40px }
 @media (max-width: 700px) { main { grid-template-columns: 1fr } }
 @media (max-height: 500px) { js-island { height: 96svh; min-height: 0 } main { padding: 4px 12px } }
 </style>
@@ -563,18 +555,18 @@ island("#game", (root, host) => {
 
 <section>
   <h2>遊び方</h2>
-  <div id="modes" class="list"><p><small>読み込み中…</small></p></div>
+  <div id="modes" class="vstack gap-2"><p class="hstack" aria-busy="true" data-spinner="small">読み込み中…</p></div>
 </section>
 <section>
   <h2>記録</h2>
-  <div id="board" hx-get="home.php" hx-trigger="load"><p><small>読み込み中…</small></p></div>
+  <div id="board" hx-get="home.php" hx-trigger="load"><p class="hstack" aria-busy="true" data-spinner="small">読み込み中…</p></div>
 </section>
 </main>
 
 <dialog id="menuDialog" aria-labelledby="menuTitle" hx-on="menu:open from:body -> this.showModal()">
-  <h2 id="menuTitle">着せ替えと設定</h2>
+  <header><h2 id="menuTitle">着せ替えと設定</h2></header>
   <div id="menu"></div>
-  <form method="dialog"><button>閉じる</button></form>
+  <form method="dialog"><footer><button class="outline">閉じる</button></footer></form>
 </dialog>
 
 <!-- ここからPHP -->
@@ -664,10 +656,15 @@ function respond(string $body): void {
         'ghost' => get('ghost') === '1', 'fast' => get('fast') === '1', 'pad' => get('pad') === '1', 'best' => best($mode)]]));
     echo $body, modes($mode), menu();
 }
-// 押すと set.php へ送るボタン
+// 1つを選ぶボタンと、入れる・切るのスイッチ。どちらも set.php へ送る
 function choice(string $name, string $value, string $label, string $note, bool $on, bool $locked = false): string {
-    return sprintf('<button id="%s" hx-post="set.php" hx-target="#board" hx-vals=\'{"name": "%s", "value": "%s"}\' aria-pressed="%s"%s><b>%s</b><small>%s</small></button>',
-        in_array($value, ['0', '1'], true) ? $name : "$name-$value", $name, $value, $on ? 'true' : 'false', $locked ? ' disabled' : '', $label, $note);
+    return sprintf('<button id="%s" class="outline choice" hx-post="set.php" hx-target="#board" hx-vals=\'{"name": "%s", "value": "%s"}\' aria-pressed="%s"%s><b>%s</b><small>%s</small></button>',
+        "$name-$value", $name, $value, $on ? 'true' : 'false', $locked ? ' disabled' : '', $label, $note);
+}
+function toggle(string $name, string $label): string {
+    $on = get($name) === '1';
+    return sprintf('<label class="hstack justify-between w-100">%s<input type="checkbox" role="switch" id="%s" hx-post="set.php" hx-target="#board" hx-vals=\'{"name": "%s", "value": "%s"}\'%s></label>',
+        $label, $name, $name, $on ? '0' : '1', $on ? ' checked' : '');
 }
 function modes(string $now): string {
     $html = '';
@@ -677,11 +674,8 @@ function modes(string $now): string {
 function menu(): string {
     $total = total(); $themes = '';
     foreach (THEMES as $k => [$name, $need]) $themes .= choice('theme', $k, $name, $total >= $need ? '使える' : "通算{$need}段で使える（いま{$total}段）", get('theme') === $k, $total < $need);
-    $ghost = get('ghost') === '1'; $fast = get('fast') === '1'; $pad = get('pad') === '1';
-    return '<div id="menu" hx-swap-oob="innerMorph"><h3>着せ替え</h3><div class="list">' . $themes . '</div><h3>設定</h3><div class="list">'
-        . choice('ghost', $ghost ? '0' : '1', '落ちる先の影', $ghost ? '出す' : '出さない', $ghost)
-        . choice('fast', $fast ? '0' : '1', '横移動を速くする', $fast ? '速い' : 'ふつう', $fast)
-        . choice('pad', $pad ? '0' : '1', '画面のボタン', $pad ? 'いつも出す' : '指で触ると出す', $pad) . '</div></div>';
+    return '<div id="menu" hx-swap-oob="innerMorph"><h3>着せ替え</h3><div class="vstack gap-2">' . $themes . '</div><h3>設定</h3><div>'
+        . toggle('ghost', '落ちる先の影を出す') . toggle('fast', '横移動を速くする') . toggle('pad', '画面のボタンをいつも出す') . '</div></div>';
 }
 function board(string $mode, string $message = ''): string {
     $rows = top($mode, 5);

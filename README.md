@@ -44,11 +44,13 @@ HTMLの中に書いたPHPを、ブラウザの中で動かします。サーバ�
 
 ## 見本（example/）
 
-- `hello.html` 最小の例
+- `hello.html` 最小の例（見た目の指定なし）
 - `memo.html` SQLiteのメモ
 - `game.html` 丸をたたくゲーム（Canvasをそのまま使用）
 - `himori.html` 『灯守り』。Phaser 4の見下ろし型アクション。戦いはPhaser、火種・強化・行き先・記録はPHP
 - `chiyotsumi.html` 『千代つみ』。Phaser 4の落ち物パズル。決まりは `Stack` クラスだけで書き、遊び方・着せ替え・設定・記録はPHP
+
+`hello.html` 以外の見た目には [Oat](https://oat.ink/) を使っています。ボタンや入力欄、`<dialog>` は普通のHTMLのまま整うので、PHPが返すHTMLにもクラスはほとんど要りません。色は `:root` の `--primary` や `--background` などを書き換えて変えます。読み込んでいるのはCSSだけで、OatのJSは使っていません。php-htmx.js には関係ないので、別のCSSに替えても動きます。
 
 ## js-island.js（なくても動きます）
 

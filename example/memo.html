@@ -4,52 +4,48 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>作業メモ</title>
+<link rel="stylesheet" crossorigin href="https://cdn.jsdelivr.net/npm/@knadh/oat@1/oat.min.css">
 <style>
-:root { color-scheme: light dark; --bg: light-dark(#f6f7f9, #16181d); --panel: light-dark(#fff, #1f2229); --ink: light-dark(#1d2129, #e6e8ec); --sub: light-dark(#5b6472, #a0a8b5); --line: light-dark(#cfd4dc, #3a404b); --accent: light-dark(#4f5b93, #99a5e0); --on: light-dark(#fff, #14161b); --err: light-dark(#b3261e, #ff9d94) }
-* { box-sizing: border-box }
-body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.6 system-ui, sans-serif }
+/* 部品の見た目はOat。ここには色と、このページだけの配置を書く */
+:root { --primary: light-dark(#4f5b93, #99a5e0); --primary-foreground: light-dark(#fff, #14161b); --ring: light-dark(#4f5b93, #99a5e0); --text-1: 1.5rem }
 main { max-width: 640px; margin: auto; padding: 24px 16px }
-h1 { font-size: 1.4rem; margin: 0 0 12px }
-#count { font-size: 1rem; font-weight: 400; color: var(--sub) }
-form#add { display: flex; gap: 8px }
-input { flex: 1; min-width: 0; width: 100%; font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 8px 12px }
-button { font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 7px 14px; cursor: pointer; white-space: nowrap }
-#add button { background: var(--accent); border-color: var(--accent); color: var(--on) }
-:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
-.sub { color: var(--sub); font-size: .9rem; margin: 6px 0 }
-#error { color: var(--err); margin-left: 8px }
-.timer { display: flex; align-items: center; justify-content: space-between; margin: 16px 0; padding: 12px 0; border-block: 1px solid var(--line) }
-#clock { font-size: 1.3rem; font-variant-numeric: tabular-nums }
-#list ul { list-style: none; margin: 8px 0; padding: 0 }
-#list li { display: flex; gap: 12px; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--line) }
+h1 { margin-bottom: 16px }
+small, time { color: var(--muted-foreground) }
+time { display: block; font-size: var(--text-7) }
+output { font-size: 1.25rem; font-variant-numeric: tabular-nums }
+#error { color: var(--danger) }
+.icon { height: 2.5rem }
+#list { margin-top: 16px }
+#list li { flex-wrap: nowrap; padding: 8px 0; border-bottom: 1px solid var(--border) }
 #list li > span { flex: 1; min-width: 0; overflow-wrap: anywhere }
-#list time { display: block; color: var(--sub); font-size: .85rem }
 </style>
 </head>
 <body>
 <main>
-<h1>作業メモ <span id="count"></span></h1>
+<h1>作業メモ <small id="count"></small></h1>
 
 <!-- バックエンドが絡む部分: 通信は全部 hx-* に書く -->
 <form id="add" hx-post="memos.php" hx-target="#list">
-  <input name="body" id="body" maxlength="200" placeholder="メモを書く" aria-label="メモ" aria-describedby="chars error" autocomplete="off">
-  <button>追加</button>
+  <fieldset class="group mb-2">
+    <input name="body" id="body" maxlength="200" placeholder="メモを書く" aria-label="メモ" aria-describedby="chars error" autocomplete="off">
+    <button>追加</button>
+  </fieldset>
 </form>
-<p class="sub"><span id="chars">0 / 200</span> <span id="error" role="alert"></span></p>
+<p><small id="chars">0 / 200</small> <small id="error" aria-live="assertive"></small></p>
 
 <!-- 共有の値: JSからもPHPからも更新でき、もう片方に伝わる。中身は表示されない -->
 <div id="shared" hx-post="state.php" hx-trigger="change" hx-include="#shared input" hx-swap="none" hx-sync="this:replace">
   <input type="hidden" id="goal" name="goal" hx-get="state.php" hx-trigger="load" hx-swap="none">
 </div>
-<section class="timer" aria-label="目標">
+<section class="card hstack justify-between p-4 mb-4" aria-label="目標">
   <output id="goalView">目標 …</output>
-  <span><button type="button" id="less" aria-label="目標を減らす">−</button> <button type="button" id="more" aria-label="目標を増やす">＋</button></span>
+  <span class="hstack gap-2"><button type="button" id="less" class="outline icon" aria-label="目標を減らす">−</button><button type="button" id="more" class="outline icon" aria-label="目標を増やす">＋</button></span>
 </section>
 
 <!-- 画面だけの部分: app.js の担当。通信はしない -->
-<section class="timer" aria-label="作業タイマー">
+<section class="card hstack justify-between p-4 mb-4" aria-label="作業タイマー">
   <output id="clock">0.0 秒</output>
-  <button type="button" id="toggle">計測開始</button>
+  <button type="button" id="toggle" class="outline">計測開始</button>
 </section>
 
 <!-- 窓口: app.js が投げた timer:done イベントを受けて htmx が送信する -->
@@ -57,9 +53,9 @@ button { font: inherit; color: inherit; background: var(--panel); border: 1px so
 
 <input type="search" name="q" id="q" placeholder="検索" aria-label="検索"
   hx-get="memos.php" hx-trigger="input changed delay:200ms" hx-target="#list">
-<div id="list" hx-get="memos.php" hx-trigger="load">読み込み中…</div>
+<div id="list" hx-get="memos.php" hx-trigger="load"><p class="hstack" aria-busy="true" data-spinner="small">読み込み中…</p></div>
 
-<p class="sub" id="backend"></p>
+<p><small id="backend"></small></p>
 </main>
 
 <!-- ここからPHP。data-file の名前が、上の hx-post や hx-get の宛先になる -->
@@ -103,13 +99,13 @@ if ($total > (int)state_get('goal')) {      // PHP側の都合で共有の値を
 }
 ?>
 <?php if (!$memos): ?>
-<p class="sub"><?= $q === '' ? 'まだメモはありません' : '見つかりませんでした' ?></p>
+<p class="text-light"><?= $q === '' ? 'まだメモはありません' : '見つかりませんでした' ?></p>
 <?php else: ?>
-<ul>
+<ul class="unstyled">
 <?php foreach ($memos as $m): ?>
-  <li>
+  <li class="hstack">
     <span><?= htmlspecialchars($m['body']) ?><time><?= $m['created_at'] ?></time></span>
-    <button hx-delete="memos.php?id=<?= $m['id'] ?>" hx-include="#q" hx-target="#list" aria-label="「<?= htmlspecialchars($m['body']) ?>」を削除">削除</button>
+    <button class="outline small" data-variant="danger" hx-delete="memos.php?id=<?= $m['id'] ?>" hx-include="#q" hx-target="#list" aria-label="「<?= htmlspecialchars($m['body']) ?>」を削除">削除</button>
   </li>
 <?php endforeach ?>
 </ul>
